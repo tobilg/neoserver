@@ -2,14 +2,14 @@
   "run": {
     "schema_version": 1,
     "repository": "tobilg/neoserver",
-    "run_id": "49347980579",
+    "run_id": "49654593512",
     "run_attempt": 1,
-    "run_number": 110,
+    "run_number": 111,
     "commit": "51be6406ae7252bcb141bcb503be3948cbce1bb6",
     "ref": "refs/heads/main",
     "event": "schedule",
-    "url": "https://github.com/tobilg/neoserver/actions/runs/49347980579",
-    "created_at": "2026-12-14T17:27:52Z",
+    "url": "https://github.com/tobilg/neoserver/actions/runs/49654593512",
+    "created_at": "2026-12-15T21:42:32Z",
     "selected_suites": [
       "ogcapi-features10",
       "ogcapi-tiles10",
@@ -23,7 +23,7 @@
       "Official ETS - ogcapi-features10": "success",
       "Official ETS - ogcapi-tiles10": "success",
       "Official ETS - wcs20": "success",
-      "Official ETS - wfs20": "success",
+      "Official ETS - wfs20": "failure",
       "Official ETS - wms13": "success",
       "Official ETS - wmts10": "success",
       "Official-derived ETS - WCS 2.0 Interpolation": "success",
@@ -31,6 +31,6 @@
       "Select official ETS suites": "success"
     }
   },
-  "status": "Passed with skips",
-  "date": "2026-12-14T17:36:56Z"
+  "status": "Failed",
+  "date": "2026-12-15T21:51:00Z"
 }
