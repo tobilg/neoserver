@@ -67,6 +67,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("AppShell account menu", () => {
+  it.each([
+    ["Ada Lovelace", "Ada Lovelace"],
+    ["", "ada"],
+  ])(
+    "includes the visible account name when display_name is %j",
+    (displayName, label) => {
+      renderShell({ subject: "ada", display_name: displayName, workspaces });
+      const menu = screen.getByRole("button", { name: /Account menu/ });
+      expect(menu).toHaveTextContent(label);
+      expect(menu).toHaveAccessibleName(`${label} – Account menu`);
+    },
+  );
+});
+
 describe("AppShell capability gating", () => {
   it("hides every server-scope entry from a workspace admin", () => {
     renderShell({

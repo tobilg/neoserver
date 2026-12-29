@@ -277,6 +277,7 @@ function MobileNavigationSync() {
 
 export function AppShell() {
   const { me, config, logout } = useAuth();
+  const accountName = me?.display_name || me?.subject;
   const { ws } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -457,12 +458,16 @@ export function AppShell() {
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="ghost"
-                  aria-label="Account menu"
+                  aria-label={
+                    accountName
+                      ? `${accountName} – Account menu`
+                      : "Account menu"
+                  }
                   className="justify-start overflow-hidden px-2"
                 >
                   <span className="size-2 shrink-0 rounded-full bg-success" />
                   <span className="truncate group-data-[collapsible=icon]:hidden">
-                    {me?.display_name || me?.subject}
+                    {accountName}
                   </span>
                 </Button>
               </DropdownMenuTrigger>
