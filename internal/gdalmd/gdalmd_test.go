@@ -2,17 +2,15 @@ package gdalmd_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/tobilg/neoserver/internal/gdalmd"
 )
 
 // Keep this test independent of other datasource packages so it verifies that
-// gdalmd brings its own GDAL link dependency through godal.
+// gdalmd brings its own GDAL link dependency.
 func TestStandaloneMultidimensionalRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "grid.vrt")
 	const vrt = `<VRTDataset>
@@ -50,19 +48,5 @@ func TestStandaloneMultidimensionalRead(t *testing.T) {
 	}
 	if !slices.Equal(values, []float64{2, 5, 8}) {
 		t.Fatalf("values = %v, want [2 5 8]", values)
-	}
-}
-
-func TestGDALHeadersDoNotDuplicateLinkLibraries(t *testing.T) {
-	pkgConfig := os.Getenv("PKG_CONFIG")
-	if pkgConfig == "" {
-		pkgConfig = "pkg-config"
-	}
-	output, err := exec.Command(pkgConfig, "--libs", "./gdal-headers.pc").CombinedOutput()
-	if err != nil {
-		t.Fatalf("pkg-config: %v: %s", err, output)
-	}
-	if flags := strings.TrimSpace(string(output)); flags != "" {
-		t.Fatalf("GDAL headers must not add linker flags already supplied by godal: %s", flags)
 	}
 }

@@ -3,7 +3,7 @@
 package gdalmd
 
 /*
-#cgo pkg-config: ${SRCDIR}/gdal-headers.pc
+#cgo pkg-config: gdal
 #include <stdlib.h>
 #include <gdal.h>
 #include <gdal_utils.h>
@@ -82,8 +82,8 @@ import (
 	"sync"
 	"unsafe"
 
-	// godal owns the GDAL linker flags. Keep it in the dependency graph even
-	// when this package is used on its own; gdal-headers.pc supplies only headers.
+	// godal initializes GDAL; keep it in the dependency graph even when this
+	// package is used on its own.
 	"github.com/airbusgeo/godal"
 )
 
