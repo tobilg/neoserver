@@ -10,7 +10,7 @@ Native builds require GDAL and a matching C/C++ runtime; they are not portable
 standalone binaries. macOS arm64 is a development/test platform. Other OS/CPU
 targets are not release-certified until their native and container suites run.
 
-`make release-build VERSION=v0.3.0` requires the real console build and stamps
+`make release-build VERSION=v0.4.0` requires the real console build and stamps
 the native binary. Container builds accept `VERSION` and `COMMIT` build args.
 `neoserver version`, console config and image labels expose release identity.
 
@@ -18,7 +18,7 @@ A release build takes its version from those flags, so the literals in the tree
 are what an unstamped development build reports. Keep them in step with:
 
 ```sh
-make set-version VERSION=v0.3.0   # rewrites the literals, then regenerates openapi.json
+make set-version VERSION=v0.4.0   # rewrites the literals, then regenerates openapi.json
 make check-version                # what CI enforces
 ```
 
@@ -137,10 +137,11 @@ the complete backed-up data into the named volume and preserve UID/GID 65532.
 Do not merge a live old catalog into a newly initialized one. Test restore in a
 separate volume and keep the backup until the upgraded service is verified.
 
-Each state database records its schema version: the catalog is at 26 (released baseline 25), the
-persistent-cache index at 2, the mosaic index at 1 and the audit log at 1. These
-are the supported versions; catalogs at baseline 25 upgrade transactionally
-to 26. A database older than its released baseline is refused, and so is one newer than the binary, including by `serve` and the
+Each state database records its schema version. The catalog is at 27,
+the persistent-cache and STAC databases at 2, and the mosaic index and audit
+log at 1. Catalogs at schema 25 or 26 upgrade transactionally to 27. Catalogs
+from 0.3.0 already use schema 27. A database older than its released baseline
+is refused, and so is one newer than the binary, including by `serve` and the
 administration commands. A future schema change adds an upgrade step from the
 current version. Use a compatible binary or restore a consistent backup; never
 edit a version table to bypass the check.

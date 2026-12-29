@@ -1,5 +1,58 @@
 # Release notes
 
+## 0.4.0 — unreleased
+
+This release improves recovery from unavailable data sources, limits memory and
+connection use, and fixes publication conflicts and stale feature counts.
+
+### Upgrading from 0.3.0
+
+The catalog stays at schema 27. Keep the existing store key and take a
+[consistent backup](deployment.md#persistent-state) before switching images.
+Check these settings and publications before restarting:
+
+- **Publication IDs.** Layers, coverages and layer groups must have distinct
+  public IDs within each workspace, including across services. Resolve existing
+  conflicts on the old version. Startup reports the workspace and conflicting
+  ID and stops rather than silently selecting a publication. Invalid workspace
+  settings can also prevent startup.
+- **Store keys.** New catalogs require a key of at least 32 bytes. Existing
+  catalogs with shorter keys still open with a warning. The `init --devel`
+  exception is for disposable local fixtures only.
+- **PostGIS.** `Database.MaxTotalConns` defaults to 100 connections across
+  all primary and restricted pools. New connections fail immediately at the
+  cap. Leave capacity for connection tests and service replacement. Both pool
+  types honor the configured defaults and an explicit zero idle limit.
+- **Feature responses.** `Paging.MaxResponseBytes` defaults to 64 MiB for
+  OGC API feature pages. `WFS.MaxOutputBytes` now also covers JSON and GML
+  GetFeature pages and defaults to 256 MiB. Reduce page size or request
+  fewer properties if a page exceeds the limit. Individual geometries and
+  encoding buffers can still require additional memory.
+- **Shutdown.** Allow time for requests, cache fills and workers to finish.
+  The sample Compose deployment allows four minutes. Listener and shutdown
+  failures now return a nonzero exit status.
+
+### Service and client changes
+
+- The service API reports whether an enabled source is loaded in the
+  read-only `available` field. The server retries missing sources every
+  minute. Use the connection test or a representative read to verify live
+  connectivity.
+- Workspace requests share read-only snapshots. In-flight cache fills keep
+  their sources open through cancellation and replacement. Layer changes
+  invalidate cached counts.
+- WFS transactions handle conflicting feature IDs and preserve successful
+  writes if lock cleanup fails after commit. QGIS 3.44.14 still sends
+  WFS 1.0 transactions. Use a WFS 2.0 client for editing.
+- STAC uploads have separate idle and total deadlines of 60 and 900 seconds
+  by default. The recovery drill now covers staged STAC imports and assets.
+- The console account menu includes the displayed user name in its accessible
+  name. Native builds now require Go 1.26.12 or newer and locate GDAL through
+  `pkg-config`.
+
+See [configuration](configuration.md) and [deployment](deployment.md) for
+limit settings, shutdown timing and backup instructions.
+
 ## 0.3.0 — 1 October 2026
 
 neoserver now publishes a SpatioTemporal Asset Catalog (STAC) for each

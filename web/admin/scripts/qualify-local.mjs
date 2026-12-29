@@ -378,7 +378,8 @@ try {
     try {
       const page = await browser.newPage();
       await page.goto(`${base}/admin/login`);
-      await page.getByRole("tab", { name: "Token", exact: true }).click();
+      const tab = page.getByRole("tab", { name: "Token", exact: true });
+      if (await tab.count()) await tab.click();
       await page.getByLabel("API key or JWT").fill(token);
       await page.getByRole("button", { name: "Start session" }).click();
       await page.waitForURL((url) => !url.pathname.endsWith("/login"));
@@ -434,8 +435,8 @@ try {
           .click();
         await page.getByRole("option", { name, exact: true }).click();
         await page
-          .getByLabel("Preview layer ID", { exact: true })
-          .fill("points");
+          .getByLabel("Preview layer", { exact: true })
+          .selectOption("points");
         await expect(
           page.getByRole("img", {
             name: `WMS preview of points using ${name}`,
@@ -448,8 +449,10 @@ try {
       }
       const settings = await json(`${api}/settings/wms`);
       await json(`${api}/settings/wms`, "PUT", { ...settings, extensions: [] });
-      await page.getByLabel("Preview layer ID", { exact: true }).fill("");
-      await page.getByLabel("Preview layer ID", { exact: true }).fill("points");
+      await page.getByLabel("Preview layer", { exact: true }).selectOption("");
+      await page
+        .getByLabel("Preview layer", { exact: true })
+        .selectOption("points");
       await expect(page.getByRole("alert")).toContainText("dynamic-style");
       await json(`${api}/settings/wms`, "PUT", settings);
       const editor = page.getByRole("textbox", {

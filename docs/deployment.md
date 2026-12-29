@@ -42,7 +42,7 @@ these three grid installation methods:
    mkdir -p proj-grids
    sudo chown 65532:65532 proj-grids
    docker run --rm --entrypoint projsync \
-     -v "$PWD/proj-grids:/proj-grids" tobilg/neoserver:0.3.0 \
+     -v "$PWD/proj-grids:/proj-grids" tobilg/neoserver:0.4.0 \
      --file us_noaa_conus.tif --target-dir /proj-grids
    ```
 
@@ -59,7 +59,7 @@ these three grid installation methods:
 3. **Build an image with your grids.** Download the grids first, then build:
 
    ```dockerfile
-   FROM tobilg/neoserver:0.3.0
+   FROM tobilg/neoserver:0.4.0
    COPY proj-grids/ /usr/local/gdal-internal/share/proj/
    ```
 
@@ -282,9 +282,10 @@ Before upgrading:
 
 A binary refuses a state database whose schema is older than its baseline or newer than it supports; it never modifies a database it refuses. Avoid rolling back to an older binary without a compatible backup.
 
-In neoserver 0.3.0, catalogs at the released 0.1.0 baseline (25) upgrade
-transactionally to schema 26. Tile-cache (2) and mosaic (1) schemas already
-match the supported versions. The unversioned 0.1.0 audit log is recognized
+In neoserver 0.4.0, catalogs at schema 25 or 26 upgrade transactionally to
+schema 27. Catalogs from 0.3.0 already use schema 27. Tile-cache (2) and
+mosaic (1) schemas already match the supported versions. The unversioned
+0.1.0 audit log is recognized
 and stamped at baseline 1. DuckDB 1.5.5 can update
 the storage format of encrypted files on write, however: rolling back to
 0.1.0 requires restoring the pre-upgrade catalog and audit backup.

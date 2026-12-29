@@ -1,6 +1,6 @@
 # neoserver
 
-Current version: **0.3.0**.
+Current version: **0.4.0**.
 
 neoserver is a modern, multi-workspace geospatial server written in Go. It publishes PostGIS, DuckDB, GeoParquet, vector-file, and raster data through OGC API - Features, WMS 1.3.0, WFS 2.0, WCS 2.1/2.0.1, OGC API - Tiles, a management REST API, and an embedded administration console.
 
@@ -61,7 +61,7 @@ See [Deployment](docs/deployment.md#single-active-node) for details on locking, 
 Released images are published to Docker Hub for Linux amd64:
 
 ~~~bash
-docker pull tobilg/neoserver:0.3.0     # use :latest for the latest stable release
+docker pull tobilg/neoserver:0.4.0     # use :latest for the latest stable release
 ~~~
 
 Each [GitHub release](https://github.com/tobilg/neoserver/releases) also carries

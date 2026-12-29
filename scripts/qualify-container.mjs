@@ -23,7 +23,7 @@ const server = `${fixture}-server`,
   db = `${fixture}-db`,
   volume = `${fixture}-state`;
 const qgisImage =
-  "quay.io/bedata/jupyterlab/qgis/base:3.44.14@sha256:76be65483cc923aab99adb6ca7c1ca0ada3a29d8b4b608bd660d1ac063fa79c9";
+  "quay.io/bedata/jupyterlab/qgis/base:3.44.14@sha256:cff3bf0185f56953ade60b38c30c934e69ed5e00d1fb186daf213733ce1c58dc";
 const owned = [];
 const docker = (...args) =>
   execFileSync("docker", args, {

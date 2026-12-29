@@ -5902,7 +5902,7 @@
   "info": {
     "description": "REST API for managing workspaces, services, layers, API keys, roles, and OIDC claim mappings.",
     "title": "neoserver Management API",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "openapi": "3.0.3",
   "paths": {
