@@ -60,7 +60,7 @@ func (s *DuckDBStore) CreateLayer(ctx context.Context, input CreateLayerInput) (
 		tileCacheParametersJSON = marshalJSON(input.TileCacheParameters, "null")
 	}
 
-	_, err := s.execCapabilitiesMutation(ctx, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
+	_, err := s.execPublicationMutation(ctx, &publicationName{"layer", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
 		INSERT INTO layers (id, service_id, source_layer, public_id, title, description, enabled, crs_default, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 	`, id, input.ServiceID, input.SourceLayer, input.PublicID, input.Title, input.Description, input.Enabled, crsDefault, dimensionsJSON, input.IsSQLView, sqlViewConfigJSON, input.Public, allowedRolesJSON, input.DefaultStyle, stylesJSON, nativeExtentJSON, input.TileCacheQuotaBytes, tileCacheParametersJSON, now, now)
@@ -340,7 +340,7 @@ func (s *DuckDBStore) UpdateLayer(ctx context.Context, id string, input UpdateLa
 		sqlViewConfigJSON = &s
 	}
 
-	result, err := s.execCapabilitiesMutation(ctx, "SELECT workspace_id FROM services WHERE id = ?", layer.ServiceID, `
+	result, err := s.execPublicationMutation(ctx, &publicationName{"layer", id, layer.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", layer.ServiceID, `
 		UPDATE layers SET public_id = ?, title = ?, description = ?, enabled = ?, crs_default = ?, dimensions = ?, sql_view_config = ?, public = ?, allowed_roles = ?, default_style = ?, styles = ?, native_extent = ?, tile_cache_quota_bytes = ?, tile_cache_parameters = ?, tile_cache_generation = ?, updated_at = ? WHERE id = ?
 	`, layer.PublicID, layer.Title, layer.Description, layer.Enabled, layer.CRSDefault, dimensionsJSON, sqlViewConfigJSON, layer.Public, marshalAllowedRoles(layer.AllowedRoles), layer.DefaultStyle, marshalJSON(layer.Styles, "[]"), nullableJSON(layer.NativeExtent), layer.TileCacheQuotaBytes, nullableJSON(layer.TileCacheParameters), layer.TileCacheGeneration, layer.UpdatedAt, id)
 	if err != nil {

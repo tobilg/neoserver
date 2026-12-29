@@ -84,13 +84,21 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 	if cacheEnabled {
 		body, source, loadErr := h.cache.LoadBytes(r.Context(), cache.CacheTypeFeatures, cacheKey, cacheTTL, func(loadCtx context.Context) ([]byte, error) {
 			capture := newBufferedResponse()
+			capture.limit = h.cfg.WFS.MaxOutputBytes
 			h.handleGetFeatureRequest(capture, r.Clone(loadCtx), ws, req, cacheKey, false, cacheTTL)
-			if capture.statusCode() != http.StatusOK {
-				return nil, &bufferedResponseError{status: capture.statusCode(), header: capture.header.Clone(), body: append([]byte(nil), capture.body.Bytes()...)}
+			if capture.overflow {
+				return nil, workspace.ErrFeaturePageTooLarge
 			}
-			return append([]byte(nil), capture.body.Bytes()...), nil
+			if capture.statusCode() != http.StatusOK {
+				return nil, &bufferedResponseError{status: capture.statusCode(), header: capture.header.Clone(), body: capture.body.Bytes()}
+			}
+			return capture.body.Bytes(), nil
 		})
 		if loadErr != nil {
+			if errors.Is(loadErr, workspace.ErrFeaturePageTooLarge) {
+				writePageLimit(w)
+				return
+			}
 			if captured, ok := loadErr.(*bufferedResponseError); ok {
 				copyResponse(w, captured.header, captured.status, captured.body)
 				return
@@ -115,7 +123,12 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 	}
 
 	capture := newBufferedResponse()
+	capture.limit = h.cfg.WFS.MaxOutputBytes
 	h.handleGetFeatureRequest(capture, r, ws, req, cacheKey, cacheEnabled, cacheTTL)
+	if capture.overflow {
+		writePageLimit(w)
+		return
+	}
 	for k, values := range capture.header {
 		for _, value := range values {
 			w.Header().Add(k, value)
@@ -147,10 +160,16 @@ func copyResponse(w http.ResponseWriter, header http.Header, status int, body []
 	_, _ = w.Write(body)
 }
 
+func writePageLimit(w http.ResponseWriter) {
+	WriteException(w, ExceptionOperationProcessingFailed, "count", workspace.ErrFeaturePageTooLarge.Error())
+}
+
 type bufferedResponse struct {
-	header http.Header
-	body   bytes.Buffer
-	status int
+	limit    int64
+	overflow bool
+	header   http.Header
+	body     bytes.Buffer
+	status   int
 }
 
 func newBufferedResponse() *bufferedResponse    { return &bufferedResponse{header: make(http.Header)} }
@@ -163,6 +182,10 @@ func (b *bufferedResponse) WriteHeader(status int) {
 func (b *bufferedResponse) Write(p []byte) (int, error) {
 	if b.status == 0 {
 		b.status = http.StatusOK
+	}
+	if b.overflow || (b.limit > 0 && b.status == http.StatusOK && int64(len(p)) > b.limit-int64(b.body.Len())) {
+		b.overflow = true
+		return 0, workspace.ErrFeaturePageTooLarge
 	}
 	return b.body.Write(p)
 }
@@ -273,7 +296,11 @@ func (h *workspaceHandler) handleGetFeatureRequest(w http.ResponseWriter, r *htt
 	}
 
 	// Query features
-	features, err := layer.QueryFeatures(ctx, service.DataSource, params)
+	features, _, err := layer.QueryFeaturePage(ctx, service.DataSource, params, h.cfg.WFS.MaxOutputBytes, 0)
+	if err == workspace.ErrFeaturePageTooLarge {
+		writePageLimit(w)
+		return
+	}
 	if err != nil {
 		h.writeInternalError(w, "Query failed", err)
 		return
@@ -325,7 +352,7 @@ func (h *workspaceHandler) handleGetFeatureRequest(w http.ResponseWriter, r *htt
 			h.cfg.WFS.AppNamespace, h.cfg.WFS.AppNamespacePrefix, outputSRID, baseURL, responseTypeName, req)
 	}
 	if responseCacheEnabled {
-		if captured, ok := w.(*bufferedResponse); ok && captured.statusCode() == http.StatusOK {
+		if captured, ok := w.(*bufferedResponse); ok && !captured.overflow && captured.statusCode() == http.StatusOK {
 			h.cache.SetFeatures(responseCacheKey, append([]byte(nil), captured.body.Bytes()...), responseCacheTTL, cacheFill)
 		}
 	}
@@ -516,7 +543,11 @@ func (h *workspaceHandler) executeCustomStoredQuery(ctx context.Context, w http.
 	}
 
 	// Query features
-	features, err := layer.QueryFeatures(ctx, service.DataSource, params)
+	features, _, err := layer.QueryFeaturePage(ctx, service.DataSource, params, h.cfg.WFS.MaxOutputBytes, 0)
+	if err == workspace.ErrFeaturePageTooLarge {
+		writePageLimit(w)
+		return
+	}
 	if err != nil {
 		h.writeInternalError(w, "Query failed", err)
 		return

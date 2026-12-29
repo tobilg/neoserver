@@ -360,6 +360,11 @@ type GeometryValue struct {
 type FeatureData struct {
 	// ID is the optional feature ID (gml:id). If empty, a new ID will be generated.
 	ID string
+	// PreferredID is the layer-local identifier the caller would like an
+	// inserted feature to keep, typically because a previously deleted feature
+	// is being restored. Writers may ignore it and must never fail an insert
+	// because of it; the identifiers returned by Insert are authoritative.
+	PreferredID string
 	// Properties contains the feature attributes as a map of property name to value.
 	Properties map[string]interface{}
 	// Geometry is the GML geometry string (optional for updates).

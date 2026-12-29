@@ -37,7 +37,7 @@ type Config struct {
 	SSLMode         string        `json:"sslmode,omitempty"`
 	Schemas         []string      `json:"schemas,omitempty"`
 	MaxOpenConns    int           `json:"max_open_conns,omitempty"`
-	MaxIdleConns    int           `json:"max_idle_conns,omitempty"`
+	MaxIdleConns    int           `json:"max_idle_conns"`
 	ConnMaxLifetime time.Duration `json:"conn_max_lifetime,omitempty"`
 	ConnMaxIdleTime time.Duration `json:"conn_max_idle_time,omitempty"`
 }
@@ -67,19 +67,29 @@ type DataSource struct {
 
 // New creates a new PostGIS DataSource.
 func New(id string, cfg Config) (*DataSource, error) {
+	return openSource(id, cfg, nil)
+}
+
+func openSource(id string, cfg Config, budget *connectionBudget) (*DataSource, error) {
+	if cfg.MaxOpenConns <= 0 || cfg.MaxOpenConns > 1<<31-1 || cfg.MaxIdleConns < 0 || cfg.ConnMaxLifetime < 0 || cfg.ConnMaxIdleTime < 0 {
+		return nil, errors.New("invalid PostGIS pool limits")
+	}
 	poolConfig, err := connectionConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	poolConfig.MaxConns = int32(cfg.MaxOpenConns)
-	poolConfig.MinConns = int32(cfg.MaxIdleConns)
+	poolConfig.MinConns = 0
+	if budget != nil {
+		poolConfig.ConnConfig.DialFunc = budget.wrap(poolConfig.ConnConfig.DialFunc)
+	}
 	poolConfig.MaxConnLifetime = cfg.ConnMaxLifetime
 	poolConfig.MaxConnIdleTime = cfg.ConnMaxIdleTime
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	pool, err := openPool(ctx, poolConfig, cfg.MaxIdleConns)
 	if err != nil {
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
@@ -95,7 +105,7 @@ func New(id string, cfg Config) (*DataSource, error) {
 	readConfig.ConnConfig.RuntimeParams["statement_timeout"] = "10000"
 	readConfig.ConnConfig.RuntimeParams["lock_timeout"] = "2000"
 	readConfig.ConnConfig.RuntimeParams["search_path"] = "pg_catalog,public"
-	readPool, err := pgxpool.NewWithConfig(ctx, readConfig)
+	readPool, err := openPool(ctx, readConfig, cfg.MaxIdleConns)
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("create SQL view pool: %w", err)
@@ -132,13 +142,19 @@ func connectionConfig(cfg Config) (*pgxpool.Config, error) {
 
 // NewFromService creates a PostGIS DataSource from a store.Service.
 func NewFromService(svc *store.Service) (datasource.DataSource, error) {
-	var cfg Config
+	return fromService(svc, DefaultConfig(), nil)
+}
+
+func fromService(svc *store.Service, defaults Config, budget *connectionBudget) (datasource.DataSource, error) {
+	cfg := defaults
+	// json.Unmarshal reuses slice capacity. Do not let one service change
+	// the schema defaults or active connections of another service.
+	cfg.Schemas = nil
 	if err := json.Unmarshal(svc.ConnectionInfo, &cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
 	// Apply defaults
-	defaults := DefaultConfig()
 	if cfg.Port == 0 {
 		cfg.Port = defaults.Port
 	}
@@ -146,13 +162,10 @@ func NewFromService(svc *store.Service) (datasource.DataSource, error) {
 		cfg.SSLMode = defaults.SSLMode
 	}
 	if len(cfg.Schemas) == 0 {
-		cfg.Schemas = defaults.Schemas
+		cfg.Schemas = append([]string(nil), defaults.Schemas...)
 	}
 	if cfg.MaxOpenConns == 0 {
 		cfg.MaxOpenConns = defaults.MaxOpenConns
-	}
-	if cfg.MaxIdleConns == 0 {
-		cfg.MaxIdleConns = defaults.MaxIdleConns
 	}
 	if cfg.ConnMaxLifetime == 0 {
 		cfg.ConnMaxLifetime = defaults.ConnMaxLifetime
@@ -161,7 +174,7 @@ func NewFromService(svc *store.Service) (datasource.DataSource, error) {
 		cfg.ConnMaxIdleTime = defaults.ConnMaxIdleTime
 	}
 
-	return New(svc.ID, cfg)
+	return openSource(svc.ID, cfg, budget)
 }
 
 // Type returns the data source type.
@@ -1013,6 +1026,23 @@ func (ds *DataSource) insert(ctx context.Context, exec writeExecutor, layer stri
 			continue // Nothing to insert
 		}
 
+		// Race the preferred insert against other writers at the unique index.
+		// Only an ID conflict falls back to the normal generated insert.
+		if _, supplied := feature.Properties[info.IDColumn]; !supplied {
+			if id, ok := ds.reusableFeatureID(ctx, exec, info, feature.PreferredID); ok {
+				col := sqlutil.QuoteIdent(info.IDColumn)
+				stmt := fmt.Sprintf("INSERT INTO %s.%s (%s, %s) VALUES (%s, $%d) ON CONFLICT (%s) DO NOTHING RETURNING %s::text", schema, table, strings.Join(columns, ", "), col, strings.Join(placeholders, ", "), argPos, col, col)
+				var restored string
+				err := exec.QueryRow(ctx, stmt, append(args, id)...).Scan(&restored)
+				if err == nil {
+					ids = append(ids, restored)
+					continue
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return nil, fmt.Errorf("restore feature: %w", err)
+				}
+			}
+		}
 		// Build INSERT statement with RETURNING clause
 		var sql string
 		if info.IDColumn != "" {
@@ -1052,6 +1082,59 @@ func (ds *DataSource) insert(ctx context.Context, exec writeExecutor, layer stri
 	}
 
 	return ids, nil
+}
+
+// Only simple ascending, uncached sequences have a usable high water mark.
+// Cached values can still be waiting in another session. The unique index
+// arbitrates concurrent restores, including a row that was never deleted.
+//
+// The probe runs in its own (nested) transaction, so a failing probe neither
+// aborts the caller's transaction nor fails the insert: the feature then simply
+// receives a generated identifier.
+func (ds *DataSource) reusableFeatureID(ctx context.Context, exec writeExecutor, info *datasource.LayerInfo, preferred string) (int64, bool) {
+	if preferred == "" || info.IDColumn == "" {
+		return 0, false
+	}
+	switch info.PGTypes[info.IDColumn] {
+	case "int2", "int4", "int8":
+	default:
+		return 0, false
+	}
+	id, err := strconv.ParseInt(preferred, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	beginner, ok := exec.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return 0, false
+	}
+	probe, err := beginner.Begin(ctx)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = probe.Rollback(ctx) }()
+
+	relation := sqlutil.QuoteIdent(info.Schema) + "." + sqlutil.QuoteIdent(info.Name[len(info.Schema)+1:])
+	var lastValue *int64
+	err = probe.QueryRow(ctx, `
+		SELECT pg_sequence_last_value(s.seq::regclass)
+		FROM (SELECT pg_get_serial_sequence($1, $2) AS seq) s
+		JOIN pg_catalog.pg_sequence q ON q.seqrelid = s.seq::regclass
+		WHERE q.seqcache = 1 AND q.seqincrement = 1 AND NOT q.seqcycle
+		  AND q.seqstart <= $3 AND has_sequence_privilege(s.seq, 'SELECT')
+		  AND EXISTS (
+			SELECT 1 FROM pg_catalog.pg_index i
+			JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+			WHERE i.indrelid = $1::regclass AND a.attname = $2 AND a.attidentity <> 'a'
+			  AND i.indisunique AND i.indimmediate AND i.indisvalid
+			  AND i.indnkeyatts = 1 AND i.indpred IS NULL
+		  )`, relation, info.IDColumn, id).Scan(&lastValue)
+	if err != nil || lastValue == nil || id > *lastValue {
+		return 0, false
+	}
+	return id, true
 }
 
 // Update updates features matching the filter.

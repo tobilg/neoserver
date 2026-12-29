@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. `AGENTS.md` is a symlink 
 
 ## Project Overview
 
-**neoserver** is a modern multi-workspace geospatial server written in Go (1.26.8+, CGO, GDAL). It publishes PostGIS, DuckDB, GeoParquet, GDAL vector-file, and GeoTIFF/COG raster data through OGC API - Features, WMS 1.3.0, WFS 2.0 (including transactions and locking), WCS 2.0.1/2.1, WMTS 1.0.0, and OGC API - Tiles. It is managed through a REST API backed by an encrypted DuckDB store and through an embedded React administration console (`web/admin`, served at `/admin`).
+**neoserver** is a modern multi-workspace geospatial server written in Go (1.26.12+, CGO, GDAL). It publishes PostGIS, DuckDB, GeoParquet, GDAL vector-file, and GeoTIFF/COG raster data through OGC API - Features, WMS 1.3.0, WFS 2.0 (including transactions and locking), WCS 2.0.1/2.1, WMTS 1.0.0, and OGC API - Tiles. It is managed through a REST API backed by an encrypted DuckDB store and through an embedded React administration console (`web/admin`, served at `/admin`).
 
 ## Build and Development Commands
 
@@ -69,7 +69,7 @@ make ui-dev        # Vite dev server (run the backend separately)
 make ui-build      # production build, embedded into the Go binary
 make ui-test       # Vitest unit tests
 make ui-lint       # ESLint + Prettier check
-make ui-check      # shadcn provenance, tests, build, bundle budget (250 KiB gzipped initial JS)
+make ui-check      # shadcn provenance, tests, build, bundle budget (300 KiB gzipped initial JS)
 make ui-e2e        # Playwright suite against disposable neoserver + PostGIS + Keycloak
 make ui-openapi    # regenerate web/admin/openapi.json from the Go server
 cd web/admin && npm run codegen   # regenerate orval React Query client + form schemas

@@ -12,7 +12,7 @@ export NEOSRV_STORE_KEY=abc123
 export NEOSRV_SERVER_URLBASE=http://localhost:9000
 
 docker compose -p neoserver-tutorial -f docker-compose.yml -f docker-compose.tutorial.yml --profile postgis build server
-docker compose -p neoserver-tutorial -f docker-compose.yml -f docker-compose.tutorial.yml --profile postgis run --rm --no-deps server init --store-path /data/neoserver.db
+docker compose -p neoserver-tutorial -f docker-compose.yml -f docker-compose.tutorial.yml --profile postgis run --rm --no-deps server init --devel --store-path /data/neoserver.db
 ```
 
 Copy the **Bootstrap Access Token** printed by `init`. This JWT is the browser sign-in credential; `abc123` is only the catalog encryption key and cannot sign you in. The token expires after 24 hours. Keep it private.

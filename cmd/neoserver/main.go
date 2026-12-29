@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -129,6 +130,7 @@ func cmdOpenAPIDump(args []string) {
 
 func cmdInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	devel := fs.Bool("devel", false, "Allow a short key for a disposable local catalog")
 	storePath := fs.String("store-path", "", "Override the configured backing store path")
 	configPath := fs.String("config", "", "Configuration file (same defaults as serve)")
 	fs.Parse(args)
@@ -143,6 +145,10 @@ func cmdInit(args []string) {
 		os.Exit(1)
 	}
 
+	if !*devel && conf.StoreKeyBytes(encryptionKey) < conf.MinStoreKeyBytes {
+		fmt.Fprintln(os.Stderr, "Error: NEOSRV_STORE_KEY must contain at least 32 bytes. Generate it with openssl rand -hex 32. For disposable local catalogs only, use init --devel.")
+		os.Exit(1)
+	}
 	// Check if store already exists
 	if _, err := os.Stat(*storePath); err == nil {
 		fmt.Printf("Error: Store already exists at %s\n", *storePath)
@@ -181,6 +187,20 @@ func cmdInit(args []string) {
 }
 
 func cmdServe(args []string) {
+	if err := runServer(args); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func runServer(args []string) (exitErr error) {
+	// Stop the watchdog only after the catalog and telemetry have closed.
+	var watchdog *time.Timer
+	defer func() {
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+	}()
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	configPath := fs.String("config", "", "Path to TOML config file (optional)")
 	debug := fs.Bool("debug", false, "Enable debug logging")
@@ -226,7 +246,7 @@ func cmdServe(args []string) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			_ = shutdownOTel(ctx)
+			exitErr = errors.Join(exitErr, shutdownOTel(ctx))
 		}()
 	}
 
@@ -264,12 +284,11 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 	logger.Info("backing store opened", "path", storePath)
-	defer s.Close()
+	defer func() { exitErr = errors.Join(exitErr, s.Close()) }()
 
 	srv, err := server.New(context.Background(), cfg, logger, s, server.WithTileCacheTakeoverOwner(*takeoverOwner))
 	if err != nil {
-		slog.Error("failed to initialize server", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to initialize server: %w", err)
 	}
 	if shutdownOTel != nil {
 		if err := observability.RegisterCacheMetrics(srv.Cache()); err != nil {
@@ -280,22 +299,27 @@ func cmdServe(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go func() {
-		if err := srv.Start(); err != nil {
-			slog.Error("server exited with error", "err", err)
-			stop()
-		}
-	}()
-
-	<-ctx.Done()
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("server shutdown error", "err", err)
-		os.Exit(1)
+	listener := make(chan error, 1)
+	go func() { listener <- srv.Start() }()
+	var startErr error
+	select {
+	case startErr = <-listener:
+	case <-ctx.Done():
 	}
+	stop()
+	// The HTTP drain has its own cap. Leave the workers their configured
+	// timeouts and bound even native calls that cannot observe cancellation.
+	grace := srv.ShutdownBudget()
+	if shutdownOTel != nil {
+		grace += time.Duration(max(5, cfg.Observability.OTel.ShutdownTimeoutSec)) * time.Second
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	watchdog = time.AfterFunc(grace, func() {
+		slog.Error("shutdown deadline exceeded", "grace", grace)
+		os.Exit(1)
+	})
+	return errors.Join(startErr, srv.Shutdown(shutdownCtx))
 }
 
 func cmdCreateToken(args []string) {

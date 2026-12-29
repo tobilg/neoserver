@@ -20,7 +20,7 @@ jobs:
       # the project's toolchain (including its standard-library version).
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.8'
+          go-version: '1.26.12'
       - run: GOBIN="$RUNNER_TEMP/security-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
       - uses: actions/setup-go@v7
         with:

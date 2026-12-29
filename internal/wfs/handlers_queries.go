@@ -120,7 +120,11 @@ func (h *workspaceHandler) handleGetPropertyValue(w http.ResponseWriter, r *http
 	}
 
 	// Query features
-	features, err := layer.QueryFeatures(ctx, service.DataSource, params)
+	features, _, err := layer.QueryFeaturePage(ctx, service.DataSource, params, h.cfg.WFS.MaxOutputBytes, 0)
+	if err == workspace.ErrFeaturePageTooLarge {
+		writePageLimit(w)
+		return
+	}
 	if err != nil {
 		h.writeInternalError(w, "Query failed", err)
 		return

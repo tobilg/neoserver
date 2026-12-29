@@ -20,7 +20,7 @@ import {
   type AuthContextValue,
   type LoginPayload,
 } from "./auth-context";
-import type { LoginRequest } from "@/api/generated/models";
+import type { AuthMe, LoginRequest } from "@/api/generated/models";
 import { csrfToken } from "@/api/client";
 import {
   assertCurrentSession,
@@ -56,7 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         privateQueries.predicate(query) &&
         query.queryKey[0] !== getGetAuthMeQueryKey()[0],
     });
-    client.setQueryData(getGetAuthMeQueryKey(), null);
+    client.setQueryData<AuthMe | null>(getGetAuthMeQueryKey(), null);
     client.getMutationCache().clear();
     return generation;
   }, [client]);

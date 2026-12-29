@@ -1509,3 +1509,24 @@ func TestRequireAuth_WorkspaceAuthorization(t *testing.T) {
 		}
 	})
 }
+
+func TestItemsPageBudget(t *testing.T) {
+	for _, limit := range []int64{1, 100, 4096} {
+		h := newTestHandler()
+		h.cfg.Paging.MaxResponseBytes = limit
+		ws := newTestWorkspace("test", true)
+		ds := &mockDataSource{features: []json.RawMessage{json.RawMessage(`{"type":"Feature","id":1,"geometry":null,"properties":{}}`)}}
+		addTestLayer(ws, "svc", "events", ds)
+		req := httptest.NewRequest("GET", "/collections/events/items?limit=1", nil)
+		req = req.WithContext(withChiContext(withWorkspace(req.Context(), ws), map[string]string{"collectionId": "events"}))
+		rec := httptest.NewRecorder()
+		h.items(rec, req)
+		want := http.StatusBadRequest
+		if limit == 4096 {
+			want = http.StatusOK
+		}
+		if rec.Code != want || !json.Valid(rec.Body.Bytes()) {
+			t.Fatalf("budget %d: %d %s", limit, rec.Code, rec.Body)
+		}
+	}
+}

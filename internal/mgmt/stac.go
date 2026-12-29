@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
+	"github.com/tobilg/neoserver/internal/httputil"
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/stac"
 	"github.com/tobilg/neoserver/internal/staccatalog"
@@ -509,10 +512,24 @@ func (h *handler) stacImport(w http.ResponseWriter, r *http.Request) {
 		stacError(w, r, err)
 		return
 	}
+	r, cancel := httputil.UploadRequest(w, r, time.Duration(h.cfg.STAC.UploadTimeoutSec)*time.Second, time.Duration(h.cfg.STAC.UploadIdleTimeoutSec)*time.Second)
+	defer cancel()
 	err = h.stac.Catalog.Import(r.Context(), j, http.MaxBytesReader(w, r.Body, h.cfg.STAC.MaxUploadBytes), r.URL.Query().Get("base_url"))
 	if err != nil {
-		_ = h.stac.Catalog.SetJobStatus(context.WithoutCancel(r.Context()), ws.ID, j.ID, "failed", err.Error())
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer stop()
+		if cleanupErr := h.stac.Catalog.SetJobStatus(cleanup, ws.ID, j.ID, "failed", err.Error()); cleanupErr != nil {
+			h.logger.Error("mark STAC upload failed", "job", j.ID, "err", cleanupErr)
+		}
 		status, message := stac.Message(r, err, "internal error; see server logs")
+		var timeout net.Error
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooLarge):
+			status, message = http.StatusRequestEntityTooLarge, "STAC upload exceeds size limit"
+		case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout():
+			status, message = http.StatusRequestTimeout, "STAC upload timed out"
+		}
 		writeJSON(w, status, map[string]any{"code": status, "message": message, "job_id": j.ID})
 		return
 	}

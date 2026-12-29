@@ -17,7 +17,7 @@ export function supportedGo(version) {
     !!match &&
     (+match[1] > 1 ||
       (+match[1] === 1 &&
-        (+match[2] > 26 || (+match[2] === 26 && +match[3] >= 8))))
+        (+match[2] > 26 || (+match[2] === 26 && +match[3] >= 12))))
   );
 }
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -42,7 +42,7 @@ export function doctor({
     ],
     ["npm", run("npm", ["--version"]).status === 0, "Install npm with Node."],
     [
-      "Go 1.26.8+",
+      "Go 1.26.12+",
       supportedGo(run("go", ["version"]).stdout ?? ""),
       "Install the Go version in go.mod.",
     ],
@@ -59,10 +59,7 @@ export function doctor({
     ],
     [
       "GDAL pkg-config metadata",
-      run("pkg-config", [
-        "--cflags",
-        path.join(root, "internal/gdalmd/gdal-headers.pc"),
-      ]).status === 0,
+      run("pkg-config", ["--cflags", "gdal"]).status === 0,
       "Install pkg-config/pkgconf and GDAL development files; make gdal.pc available via PKG_CONFIG_PATH.",
     ],
     [
@@ -189,7 +186,7 @@ async function dev() {
     await run(executable, [
       ...(existsSync(store)
         ? ["create-token", "--role", "super_admin", "--expires", "24h"]
-        : ["init"]),
+        : ["init", "--devel"]),
       ...configFlags,
     ]);
     if (stopping) return;

@@ -98,6 +98,21 @@ func snapshotWorkspace(ws *Workspace) *Workspace {
 	return out
 }
 
+// Every registry write can replace handles or mutate nested metadata. Drop
+// cached read views before releasing the writer lock, never after. Existing
+// readers keep their frozen generation and leases until they finish.
+type registryMutex struct {
+	sync.RWMutex
+	views sync.Map // *Workspace -> *readView
+}
+
+func (m *registryMutex) Unlock() { m.views.Clear(); m.RWMutex.Unlock() }
+
+type readView struct {
+	mu sync.Mutex
+	ws *Workspace
+}
+
 type sourceReference struct {
 	readers int
 	retired bool
@@ -109,7 +124,10 @@ func (r *Registry) acquireLocked(ws *Workspace) (*Workspace, func(), bool) {
 	if ws == nil {
 		return nil, func() {}, false
 	}
-	out := snapshotWorkspace(ws)
+	return r.leaseLocked(snapshotWorkspace(ws))
+}
+
+func (r *Registry) leaseLocked(ws *Workspace) (*Workspace, func(), bool) {
 	sources := make([]datasource.DataSource, 0, len(ws.Services))
 	r.sourcesMu.Lock()
 	if r.sources == nil {
@@ -128,7 +146,7 @@ func (r *Registry) acquireLocked(ws *Workspace) (*Workspace, func(), bool) {
 	}
 	r.sourcesMu.Unlock()
 	var once sync.Once
-	return out, func() {
+	return ws, func() {
 		once.Do(func() {
 			for _, source := range sources {
 				r.sourcesMu.Lock()

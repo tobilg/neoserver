@@ -205,3 +205,27 @@ func TestUnauthorizedRequestCannotJoinPrivilegedCacheFill(t *testing.T) {
 		t.Fatalf("admin failed: %s", w.Body)
 	}
 }
+
+func TestFeatureResponseBudget(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		h, ws, _ := pagingFixture()
+		ws.Services["source"].Layers["roads"].Public = true
+		if cached {
+			var err error
+			h.cache, err = cache.NewManager(cache.DefaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.cache.Close()
+		}
+		for _, budget := range []int64{1, 300, 65536} {
+			h.cfg.WFS.MaxOutputBytes = budget
+			req := httptest.NewRequest("GET", "http://example.test/wfs?SERVICE=WFS&REQUEST=GetFeature&TYPENAMES=roads&COUNT=1", nil)
+			w := httptest.NewRecorder()
+			h.handleGetFeature(w, req.WithContext(workspace.WithWorkspace(req.Context(), ws)), ws)
+			if (w.Code == 200) != (budget == 65536) || (budget < 65536 && (!strings.Contains(w.Body.String(), "exceeds byte limit") || strings.Contains(w.Body.String(), "<wfs:FeatureCollection"))) {
+				t.Fatalf("cache %v budget %d: %d %s", cached, budget, w.Code, w.Body)
+			}
+		}
+	}
+}

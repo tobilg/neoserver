@@ -513,26 +513,11 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		DateTime:   dateTimeSelection,
 	}
 
-	// Query features - use SQL View query if this is a SQL View layer
-	var features []json.RawMessage
-	var queryErr error
-	if layer.IsSQLView {
-		features, queryErr = layer.QueryFeatures(r.Context(), svc.DataSource, queryParams)
-	} else if streaming, ok := svc.DataSource.(datasource.StreamingDataSource); ok {
-		stream, err := streaming.QueryStream(r.Context(), layer.SourceLayer, queryParams)
-		if err != nil {
-			queryErr = err
-		} else {
-			defer stream.Close()
-			for stream.Next() {
-				features = append(features, append(json.RawMessage(nil), stream.Feature()...))
-			}
-			if stream.Err() != nil {
-				queryErr = stream.Err()
-			}
-		}
-	} else {
-		features, queryErr = svc.DataSource.Query(r.Context(), layer.SourceLayer, queryParams)
+	budget := h.cfg.Paging.MaxResponseBytes
+	features, hasNext, queryErr := layer.QueryFeaturePage(r.Context(), svc.DataSource, queryParams, budget, limit)
+	if queryErr == workspace.ErrFeaturePageTooLarge {
+		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", queryErr.Error())
+		return
 	}
 	if queryErr != nil {
 		// Log full detail server-side; return a generic message so raw DB/query
@@ -546,10 +531,6 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	outCRSURI := query.CRSURIFromSRID(outSRID)
 	if features == nil {
 		features = make([]json.RawMessage, 0)
-	}
-	hasNext := len(features) > limit
-	if hasNext {
-		features = features[:limit]
 	}
 
 	// numberMatched is an exact count over the same selection, independent of
@@ -607,6 +588,10 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	data, err := json.Marshal(resp)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "ServerError", "failed to encode features")
+		return
+	}
+	if budget > 0 && int64(len(data)) > budget {
+		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", workspace.ErrFeaturePageTooLarge.Error())
 		return
 	}
 	if cacheEnabled {

@@ -245,9 +245,8 @@ func (h *workspaceHandler) handleTransaction(w http.ResponseWriter, r *http.Requ
 	// transactions never reach this point, so nothing is recorded for them.
 	h.recordVersionEvents(ws.ID, result.versionEvents, lockOwner(r))
 	if tx.LockId != "" && (tx.ReleaseAction == "" || strings.EqualFold(tx.ReleaseAction, "ALL")) {
-		if err := h.state.Locks.ReleaseLockOwned(tx.LockId, lockOwner(r)); err != nil {
-			WriteException(w, ExceptionInvalidParameterValue, "lockId", fmt.Sprintf("Failed to release lock: %s", tx.LockId))
-			return
+		if err := h.state.Locks.releaseOwned(tx.LockId, lockOwner(r), true); err != nil {
+			h.logger.Error("lock cleanup failed after feature transaction committed", "workspace", ws.ID, "error", err)
 		}
 	}
 	if h.cache != nil {
@@ -477,6 +476,7 @@ func (h *workspaceHandler) processInsert(ctx context.Context, ws *workspace.Work
 		// Create the feature
 		featureData := datasource.FeatureData{
 			ID:           feature.GmlId,
+			PreferredID:  preferredInsertID(layerName, feature.GmlId),
 			Properties:   props,
 			Geometry:     geometry.GML,
 			GeometrySRID: geometry.SRID,
@@ -501,6 +501,18 @@ func (h *workspaceHandler) processInsert(ctx context.Context, ws *workspace.Work
 	}
 
 	return results, nil
+}
+
+// preferredInsertID returns the layer-local identifier carried by the gml:id of
+// an inserted feature when that gml:id names the target feature type, as it does
+// when a client re-inserts a feature it read from this service. Any other gml:id
+// is a document-local label and yields no preference.
+func preferredInsertID(layerName, gmlID string) string {
+	local, ok := strings.CutPrefix(gmlID, layerName+".")
+	if !ok {
+		return ""
+	}
+	return local
 }
 
 // processUpdate processes a single Update operation

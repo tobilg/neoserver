@@ -1,5 +1,6 @@
 services:
   server:
+    stop_grace_period: 4m
     build: .
     environment:
       # Required: Encryption key for the backing store

@@ -75,6 +75,7 @@ func (h *handler) resolveServiceID(ctx context.Context, workspaceID, identifier 
 
 // ServiceResponse is the API response for a service.
 type ServiceResponse struct {
+	Available         bool                        `json:"available"`
 	ID                string                      `json:"id"`
 	WorkspaceID       string                      `json:"workspace_id"`
 	Name              string                      `json:"name"`
@@ -147,6 +148,7 @@ func (h *handler) listServices(w http.ResponseWriter, r *http.Request) {
 			Name:          svc.Name,
 			Type:          string(svc.Type),
 			Enabled:       svc.Enabled,
+			Available:     h.registry.ServiceAvailable(workspaceID, svc.ID),
 			CreatedAt:     svc.CreatedAt,
 			UpdatedAt:     svc.UpdatedAt,
 			CacheSettings: svc.CacheSettings,
@@ -235,6 +237,7 @@ func (h *handler) createService(w http.ResponseWriter, r *http.Request) {
 		Name:          svc.Name,
 		Type:          string(svc.Type),
 		Enabled:       svc.Enabled,
+		Available:     h.registry.ServiceAvailable(workspaceID, svc.ID),
 		CacheSettings: svc.CacheSettings,
 	})
 }
@@ -275,6 +278,7 @@ func (h *handler) getService(w http.ResponseWriter, r *http.Request) {
 		ConnectionInfo:    connectionInfo,
 		ConfiguredSecrets: configuredSecrets,
 		Enabled:           svc.Enabled,
+		Available:         h.registry.ServiceAvailable(workspaceID, svc.ID),
 		CreatedAt:         svc.CreatedAt,
 		UpdatedAt:         svc.UpdatedAt,
 		CacheSettings:     svc.CacheSettings,
@@ -363,6 +367,7 @@ func (h *handler) updateService(w http.ResponseWriter, r *http.Request) {
 		Name:          svc.Name,
 		Type:          string(svc.Type),
 		Enabled:       svc.Enabled,
+		Available:     h.registry.ServiceAvailable(workspaceID, svc.ID),
 		CacheSettings: svc.CacheSettings,
 	})
 }

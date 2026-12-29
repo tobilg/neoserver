@@ -95,7 +95,7 @@ Initialize the backing store. The command prints a one-time bootstrap JWT; save 
 
 ~~~bash
 docker compose build server
-docker compose run --rm --no-deps server init --store-path /data/neoserver.db
+docker compose run --rm --no-deps server init --devel --store-path /data/neoserver.db
 export TOKEN="paste-bootstrap-token-here"
 ~~~
 
@@ -123,7 +123,7 @@ For a native development build, install GDAL 3 development headers first:
 ~~~bash
 make build
 export NEOSRV_STORE_KEY="$(openssl rand -hex 32)"
-./neoserver init --store-path ./data/neoserver.db
+./neoserver init --devel --store-path ./data/neoserver.db
 ./neoserver serve
 ~~~
 

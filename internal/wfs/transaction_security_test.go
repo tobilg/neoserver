@@ -16,9 +16,10 @@ import (
 
 type atomicWriterStub struct {
 	datasource.DataSource
-	calls     int
-	committed int
-	pending   int
+	calls       int
+	committed   int
+	pending     int
+	afterCommit func()
 }
 
 func (s *atomicWriterStub) AtomicWrite(ctx context.Context, fn func(datasource.FeatureWriter) error) error {
@@ -26,6 +27,9 @@ func (s *atomicWriterStub) AtomicWrite(ctx context.Context, fn func(datasource.F
 	err := fn(s)
 	if err == nil {
 		s.committed += s.pending
+		if s.afterCommit != nil {
+			s.afterCommit()
+		}
 	}
 	s.pending = 0
 	return err
@@ -86,6 +90,28 @@ func TestTransactionUnknownInsertUsesInvalidValue(t *testing.T) {
 	var reqErr *RequestError
 	if !errors.As(err, &reqErr) || reqErr.Code != ExceptionInvalidValue {
 		t.Fatalf("expected InvalidValue, got %v", err)
+	}
+}
+
+func TestLockRemovedAfterCommitStillReturnsInsert(t *testing.T) {
+	locks := NewLockStore(300, 10, 10, 100)
+	lock, _, err := locks.AcquireLockOwned("ws-1", map[string][]string{"first": {"1"}}, 60, LockActionAll, "basic:tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &atomicWriterStub{afterCommit: func() {
+		if err := locks.ReleaseLock(lock.LockID); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	h := &workspaceHandler{state: &RuntimeState{Locks: locks}}
+	body := `<wfs:Transaction xmlns:wfs="http://www.opengis.net/wfs/2.0" service="WFS" version="2.0.0" lockId="` + lock.LockID + `"><wfs:Insert><first><name>new</name></first></wfs:Insert></wfs:Transaction>`
+	req := httptest.NewRequest(http.MethodPost, "/wfs", bytes.NewBufferString(body))
+	req = req.WithContext(identity.WithIdentity(req.Context(), &identity.Identity{Subject: "tester", AuthMethod: identity.AuthMethodBasic}))
+	w := httptest.NewRecorder()
+	h.handleTransaction(w, req, transactionTestWorkspace(writer, nil))
+	if w.Code != http.StatusOK || writer.committed != 1 || !bytes.Contains(w.Body.Bytes(), []byte("TransactionResponse")) {
+		t.Fatalf("committed %d, response %d: %s", writer.committed, w.Code, w.Body)
 	}
 }
 

@@ -42,7 +42,7 @@ func (s *DuckDBStore) CreateLayerGroup(ctx context.Context, input CreateLayerGro
 		return nil, err
 	}
 	id, now := uuid.NewString(), time.Now().UTC()
-	_, err := s.execCapabilitiesMutation(ctx, "SELECT id FROM workspaces WHERE id = ?", input.WorkspaceID, `INSERT INTO layer_groups (`+layerGroupColumns+`)
+	_, err := s.execPublicationMutation(ctx, &publicationName{"group", "", input.PublicID}, "SELECT id FROM workspaces WHERE id = ?", input.WorkspaceID, `INSERT INTO layer_groups (`+layerGroupColumns+`)
 	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`, id, input.WorkspaceID, input.PublicID,
 		input.Title, input.Description, input.Enabled, input.Public, marshalJSON(input.AllowedRoles, "[]"),
 		marshalJSON(input.Members, "[]"), input.DefaultStyle, marshalJSON(input.Styles, "[]"),
@@ -144,7 +144,7 @@ func (s *DuckDBStore) UpdateLayerGroup(ctx context.Context, id string, input Upd
 	}
 	value.TileCacheGeneration++
 	value.UpdatedAt = time.Now().UTC()
-	_, err = s.execCapabilitiesMutation(ctx, "SELECT id FROM workspaces WHERE id = ?", value.WorkspaceID, `UPDATE layer_groups SET public_id=?, title=?, description=?, enabled=?, public=?,
+	_, err = s.execPublicationMutation(ctx, &publicationName{"group", id, value.PublicID}, "SELECT id FROM workspaces WHERE id = ?", value.WorkspaceID, `UPDATE layer_groups SET public_id=?, title=?, description=?, enabled=?, public=?,
 	 allowed_roles=?, members=?, default_style=?, styles=?, native_extent=?, tile_cache_quota_bytes=?,
 	 tile_cache_generation=?, updated_at=? WHERE id=?`, value.PublicID, value.Title, value.Description, value.Enabled,
 		value.Public, marshalJSON(value.AllowedRoles, "[]"), marshalJSON(value.Members, "[]"), value.DefaultStyle,

@@ -123,6 +123,7 @@ type Database struct {
 	Schemas         []string
 	TableIncludes   []string
 	TableExcludes   []string
+	MaxTotalConns   int
 	MaxOpenConns    int
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
@@ -152,9 +153,10 @@ type Datasource struct {
 }
 
 type Paging struct {
-	LimitDefault int
-	LimitMax     int
-	MaxOffset    int
+	LimitDefault     int
+	LimitMax         int
+	MaxResponseBytes int64
+	MaxOffset        int
 	// CountTimeoutMS bounds the exact count used for OGC API Features
 	// numberMatched. A timed-out count is omitted without failing the page.
 	CountTimeoutMS int
@@ -259,12 +261,14 @@ type WCS struct {
 
 // STAC configures the workspace-scoped asset catalog and its durable jobs.
 type STAC struct {
-	Enabled            bool
-	DatabasePath       string
-	MaxItems           int64
-	MaxUploadBytes     int64
-	WorkerCount        int
-	RefreshIntervalSec int
+	UploadTimeoutSec     int
+	UploadIdleTimeoutSec int
+	Enabled              bool
+	DatabasePath         string
+	MaxItems             int64
+	MaxUploadBytes       int64
+	WorkerCount          int
+	RefreshIntervalSec   int
 }
 
 // MosaicCatalog configures the operational granule index used by managed
@@ -521,6 +525,7 @@ func setDefaults() {
 	viper.SetDefault("Datasource.DatabaseHosts", []string{})
 	viper.SetDefault("Datasource.MosaicMaxGranules", 100000)
 
+	viper.SetDefault("Database.MaxTotalConns", 100)
 	viper.SetDefault("Database.MaxOpenConns", 25)
 	viper.SetDefault("Database.MaxIdleConns", 5)
 	viper.SetDefault("Database.ConnMaxLifetimeSec", 3600)
@@ -528,6 +533,7 @@ func setDefaults() {
 
 	viper.SetDefault("Paging.LimitDefault", 10)
 	viper.SetDefault("Paging.LimitMax", 1000)
+	viper.SetDefault("Paging.MaxResponseBytes", int64(64<<20))
 	viper.SetDefault("Paging.MaxOffset", 0)
 	viper.SetDefault("Paging.CountTimeoutMS", 5000)
 
@@ -622,6 +628,8 @@ func setDefaults() {
 	viper.SetDefault("STAC.Enabled", false)
 	viper.SetDefault("STAC.DatabasePath", "./data/stac.duckdb")
 	viper.SetDefault("STAC.MaxItems", int64(1000000))
+	viper.SetDefault("STAC.UploadTimeoutSec", 900)
+	viper.SetDefault("STAC.UploadIdleTimeoutSec", 60)
 	viper.SetDefault("STAC.MaxUploadBytes", int64(1<<30))
 	viper.SetDefault("STAC.WorkerCount", 1)
 	viper.SetDefault("STAC.RefreshIntervalSec", 900)
@@ -889,6 +897,12 @@ func applyCacheProfile(cache *Cache) {
 }
 
 func validate(cfg Config) error {
+	if cfg.Database.MaxTotalConns < 0 || cfg.Database.MaxOpenConns < 0 || cfg.Database.MaxOpenConns > 1<<31-1 || cfg.Database.MaxIdleConns < 0 || cfg.Database.ConnMaxLifetime < 0 || cfg.Database.ConnMaxIdleTime < 0 {
+		return errors.New("invalid database pool configuration")
+	}
+	if cfg.Paging.MaxResponseBytes < 0 {
+		return errors.New("Paging.MaxResponseBytes cannot be negative")
+	}
 	if cfg.Store.MaxConnections < 0 || cfg.Store.MaxConnections > MaxStoreMaxConnections {
 		return fmt.Errorf("invalid Store.MaxConnections: %d (must be 1-%d, or 0 for the default)", cfg.Store.MaxConnections, MaxStoreMaxConnections)
 	}
@@ -1016,6 +1030,9 @@ func validate(cfg Config) error {
 			cfg.WCS.ProcessingTimeoutMS <= 0 || cfg.WCS.MaxConcurrentRequests < 0 {
 			return errors.New("WCS limits and timeouts must be positive")
 		}
+	}
+	if cfg.STAC.Enabled && (cfg.STAC.UploadTimeoutSec < 0 || cfg.STAC.UploadTimeoutSec > 86400 || cfg.STAC.UploadIdleTimeoutSec < 0 || cfg.STAC.UploadIdleTimeoutSec > 3600) {
+		return errors.New("invalid STAC upload deadlines")
 	}
 	if cfg.STAC.Enabled && (cfg.STAC.DatabasePath == "" || cfg.STAC.MaxItems <= 0 || cfg.STAC.MaxUploadBytes <= 0 || cfg.STAC.WorkerCount <= 0 || cfg.STAC.RefreshIntervalSec < 60) {
 		return errors.New("invalid STAC database path or resource limits (refresh interval must be at least 60 seconds)")

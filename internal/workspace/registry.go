@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sync"
 
@@ -42,18 +43,31 @@ type DataSourceFactory func(svc *store.Service) (datasource.DataSource, error)
 
 // Registry manages workspaces at runtime.
 type Registry struct {
+	// Inserts can compete through the serialized catalog writer. Keep renames
+	// and removals ordered through the corresponding in-memory changes.
+	publicationMu         sync.RWMutex
 	publicationListeners  sync.Map
 	capabilitiesRevisions sync.Map // workspace ID -> *atomic.Int64
 	store                 store.Store
 	workspaces            map[string]*Workspace // keyed by name
 	workspacesByID        map[string]*Workspace // keyed by ID
 	dataSourceFactory     DataSourceFactory
+	logger                *slog.Logger
 	cache                 *cache.Manager
-	mu                    sync.RWMutex
+	mu                    registryMutex
 	sourcesMu             sync.Mutex
 	sources               map[datasource.DataSource]*sourceReference
 	serviceUpdates        sync.Map        // service ID -> *sync.Mutex; preparation never holds the registry lock
 	quiescedServices      map[string]bool // guarded by mu; late refreshes cannot resurrect deleted services
+}
+
+// PrepareSource applies the same server-wide limits to management probes and published services.
+func (r *Registry) PrepareSource(ctx context.Context, svc *store.Service) (datasource.DataSource, error) {
+	factory := DataSourceFactory(datasource.CreateFromService)
+	if r != nil && r.dataSourceFactory != nil {
+		factory = r.dataSourceFactory
+	}
+	return datasource.Prepare(ctx, func() (datasource.DataSource, error) { return factory(svc) })
 }
 
 // NewRegistry creates a new workspace registry.
@@ -63,8 +77,12 @@ func NewRegistry(s store.Store, factory DataSourceFactory) *Registry {
 		workspaces:        make(map[string]*Workspace),
 		workspacesByID:    make(map[string]*Workspace),
 		dataSourceFactory: factory,
+		logger:            slog.Default(),
 	}
 }
+
+// SetLogger routes startup and recovery events to the server log.
+func (r *Registry) SetLogger(logger *slog.Logger) { r.logger = logger }
 
 // SetCacheManager sets the cache manager for cache invalidation.
 func (r *Registry) SetCacheManager(cm *cache.Manager) {
@@ -100,9 +118,21 @@ func (r *Registry) invalidateCapabilitiesCache(workspaceID string) {
 }
 
 // Load loads all workspaces from the store into memory.
-func (r *Registry) Load(ctx context.Context) error {
+func (r *Registry) Load(ctx context.Context) (loadErr error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	// Include the partially loaded workspace in cleanup on any catalog error.
+	var opened []datasource.DataSource
+	defer func() {
+		if loadErr != nil {
+			for _, ds := range opened {
+				r.retireSource(ds)
+			}
+			clear(r.workspaces)
+			clear(r.workspacesByID)
+		}
+	}()
 
 	// Clear existing workspaces
 	for _, ws := range r.workspaces {
@@ -132,27 +162,49 @@ func (r *Registry) Load(ctx context.Context) error {
 		}
 
 		// Load workspace settings
-		wmsSettings, _ := r.store.GetWMSSettings(ctx, wsData.ID)
-		wfsSettings, _ := r.store.GetWFSSettings(ctx, wsData.ID)
-		ogcapiSettings, _ := r.store.GetOGCAPISettings(ctx, wsData.ID)
+		wmsSettings, err := r.store.GetWMSSettings(ctx, wsData.ID)
+		if err != nil {
+			return fmt.Errorf("load WMS settings for workspace %s: %w", wsData.Name, err)
+		}
+		wfsSettings, err := r.store.GetWFSSettings(ctx, wsData.ID)
+		if err != nil {
+			return fmt.Errorf("load WFS settings for workspace %s: %w", wsData.Name, err)
+		}
+		ogcapiSettings, err := r.store.GetOGCAPISettings(ctx, wsData.ID)
+		if err != nil {
+			return fmt.Errorf("load OGCAPI settings for workspace %s: %w", wsData.Name, err)
+		}
 		var stacSettings store.STACSettings
 		if catalog, ok := r.store.(store.STACSettingsStore); ok {
 			settings, err := catalog.GetSTACSettings(ctx, wsData.ID)
 			if err != nil {
-				return err
+				return fmt.Errorf("load STAC settings for workspace %s: %w", wsData.Name, err)
 			}
 			stacSettings = *settings
 		}
-		ogcTilesSettings, _ := r.store.GetOGCTilesAPISettings(ctx, wsData.ID)
+		ogcTilesSettings, err := r.store.GetOGCTilesAPISettings(ctx, wsData.ID)
+		if err != nil {
+			return fmt.Errorf("load OGCTilesAPI settings for workspace %s: %w", wsData.Name, err)
+		}
 		var wcsSettings *store.WCSSettings
 		if coverageStore, ok := r.store.(store.CoverageStore); ok {
-			wcsSettings, _ = coverageStore.GetWCSSettings(ctx, wsData.ID)
+			wcsSettings, err = coverageStore.GetWCSSettings(ctx, wsData.ID)
+			if err != nil {
+				return fmt.Errorf("load WCS settings for workspace %s: %w", wsData.Name, err)
+			}
 		}
 		var wmtsSettings *store.WMTSSettings
 		tileRevision := int64(1)
 		if wmtsStore, ok := r.store.(store.WMTSStore); ok {
-			wmtsSettings, _ = wmtsStore.GetWMTSSettings(ctx, wsData.ID)
-			if revision, revisionErr := wmtsStore.GetTileRevision(ctx, wsData.ID); revisionErr == nil && revision > 0 {
+			wmtsSettings, err = wmtsStore.GetWMTSSettings(ctx, wsData.ID)
+			if err != nil {
+				return fmt.Errorf("load WMTS settings for workspace %s: %w", wsData.Name, err)
+			}
+			revision, revisionErr := wmtsStore.GetTileRevision(ctx, wsData.ID)
+			if revisionErr != nil {
+				return fmt.Errorf("load tile revision for workspace %s: %w", wsData.Name, revisionErr)
+			}
+			if revision > 0 {
 				tileRevision = revision
 			}
 		}
@@ -183,6 +235,14 @@ func (r *Registry) Load(ctx context.Context) error {
 			WMTS:        derefWMTSSettings(wmtsSettings),
 		}
 
+		names := make(map[string]bool)
+		claim := func(id string) error {
+			if names[id] {
+				return fmt.Errorf("workspace %q has conflicting publication ID %q: %w", ws.Name, id, store.ErrDuplicateKey)
+			}
+			names[id] = true
+			return nil
+		}
 		// Load styles for this workspace
 		styles, err := r.store.ListStyles(ctx, wsData.ID)
 		if err != nil {
@@ -210,6 +270,9 @@ func (r *Registry) Load(ctx context.Context) error {
 				return fmt.Errorf("failed to load layer groups for workspace %s: %w", wsData.Name, groupErr)
 			}
 			for _, group := range groups {
+				if err := claim(group.PublicID); err != nil {
+					return err
+				}
 				ws.Groups[group.PublicID] = runtimeLayerGroup(group)
 			}
 		}
@@ -239,62 +302,10 @@ func (r *Registry) Load(ctx context.Context) error {
 			}
 
 			for _, layerData := range layers {
-				layer := &Layer{
-					ID:                  layerData.ID,
-					SourceLayer:         layerData.SourceLayer,
-					PublicID:            layerData.PublicID,
-					Title:               layerData.Title,
-					Description:         layerData.Description,
-					Enabled:             layerData.Enabled,
-					CRSDefault:          layerData.CRSDefault,
-					IsSQLView:           layerData.IsSQLView,
-					Public:              layerData.Public,
-					AllowedRoles:        layerData.AllowedRoles,
-					DefaultStyle:        layerData.DefaultStyle,
-					Styles:              append([]string(nil), layerData.Styles...),
-					NativeExtent:        cloneExtent(layerData.NativeExtent),
-					TileCacheQuotaBytes: layerData.TileCacheQuotaBytes,
-					TileCacheParameters: cloneTileCacheParameters(layerData.TileCacheParameters),
-					TileCacheGeneration: layerData.TileCacheGeneration,
+				if err := claim(layerData.PublicID); err != nil {
+					return err
 				}
-				// Copy dimensions from store layer to runtime layer
-				if len(layerData.Dimensions) > 0 {
-					layer.Dimensions = make([]*Dimension, len(layerData.Dimensions))
-					for i, dim := range layerData.Dimensions {
-						layer.Dimensions[i] = &Dimension{
-							Name:           dim.Name,
-							Units:          dim.Units,
-							SourceAxis:     dim.SourceAxis,
-							SourceProperty: dim.SourceProperty,
-							EndProperty:    dim.EndProperty,
-							Default:        dim.Default,
-							MultipleValues: dim.MultipleValues,
-							NearestValue:   dim.NearestValue,
-							Current:        dim.Current,
-							Extent:         dim.Extent,
-						}
-					}
-				}
-				// Copy SQL view config from store layer to runtime layer
-				if layerData.SQLViewConfig != nil {
-					layer.SQLViewConfig = &SQLViewConfig{
-						SQL:            layerData.SQLViewConfig.SQL,
-						GeometryColumn: layerData.SQLViewConfig.GeometryColumn,
-						GeometryType:   layerData.SQLViewConfig.GeometryType,
-						SRID:           layerData.SQLViewConfig.SRID,
-						IDColumn:       layerData.SQLViewConfig.IDColumn,
-						ReadOnly:       layerData.SQLViewConfig.ReadOnly,
-					}
-					if len(layerData.SQLViewConfig.Properties) > 0 {
-						layer.SQLViewConfig.Properties = make([]*SQLViewProperty, len(layerData.SQLViewConfig.Properties))
-						for i, prop := range layerData.SQLViewConfig.Properties {
-							layer.SQLViewConfig.Properties[i] = &SQLViewProperty{
-								Name: prop.Name,
-								Type: prop.Type,
-							}
-						}
-					}
-				}
+				layer := runtimeFeatureLayer(layerData)
 				svc.Layers[layer.PublicID] = layer
 			}
 
@@ -304,17 +315,23 @@ func (r *Registry) Load(ctx context.Context) error {
 					return fmt.Errorf("failed to load coverages for service %s: %w", svcData.Name, err)
 				}
 				for _, item := range coverages {
+					if err := claim(item.PublicID); err != nil {
+						return err
+					}
 					svc.Coverages[item.PublicID] = runtimeCoverage(item)
 				}
 			}
 
 			// Initialize data source if service is enabled
 			if svc.Enabled && r.dataSourceFactory != nil {
-				ds, err := r.dataSourceFactory(svcData)
+				ds, err := r.PrepareSource(ctx, svcData)
 				if err != nil {
-					// Log error but don't fail - service will be unavailable
-					fmt.Printf("Warning: failed to initialize data source for service %s: %v\n", svcData.Name, err)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					r.logger.Warn("data source unavailable at startup", "workspace", ws.ID, "service", svc.ID, "type", svc.Type, "error_type", fmt.Sprintf("%T", err))
 				} else {
+					opened = append(opened, ds)
 					svc.DataSource = ds
 					if coverageSource, ok := ds.(datasource.CoverageDataSource); ok {
 						svc.CoverageSource = coverageSource
@@ -353,12 +370,29 @@ func (r *Registry) Get(name string) (*Workspace, bool) {
 	return snapshotWorkspace(ws), ok
 }
 
-// Acquire returns an isolated workspace snapshot with leased datasource handles.
+// Acquire returns a shared, read-only snapshot for protocol requests.
+// Get and GetByID still return isolated copies for callers that mutate metadata.
 // Call release after all uses, including response streaming, have completed.
 func (r *Registry) Acquire(name string) (ws *Workspace, release func(), ok bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.acquireLocked(r.workspaces[name])
+	ws = r.workspaces[name]
+	if ws == nil {
+		return nil, func() {}, false
+	}
+	// A revision can advance outside the writer lock during invalidation.
+	view, found := r.mu.views.Load(ws)
+	if !found {
+		view, _ = r.mu.views.LoadOrStore(ws, &readView{})
+	}
+	cached := view.(*readView)
+	cached.mu.Lock()
+	if cached.ws == nil || cached.ws.CapabilitiesRevision() != ws.CapabilitiesRevision() {
+		cached.ws = snapshotWorkspace(ws)
+	}
+	snapshot := cached.ws
+	cached.mu.Unlock()
+	return r.leaseLocked(snapshot)
 }
 
 // GetByID returns isolated metadata. Use AcquireByID when operating a datasource.
@@ -499,7 +533,7 @@ func (r *Registry) CreateService(ctx context.Context, input store.CreateServiceI
 
 	// Initialize data source if enabled
 	if svc.Enabled && r.dataSourceFactory != nil {
-		ds, err := datasource.Prepare(ctx, func() (datasource.DataSource, error) { return r.dataSourceFactory(svcData) })
+		ds, err := r.PrepareSource(ctx, svcData)
 		if err != nil {
 			return nil, errors.Join(&DataSourceError{Err: err}, r.store.DeleteService(context.WithoutCancel(ctx), svcData.ID))
 		} else {
@@ -574,7 +608,7 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	replace := candidate.Enabled && (service.DataSource == nil || !service.Enabled || !reflect.DeepEqual(current.ConnectionInfo, candidate.ConnectionInfo))
 	var prepared datasource.DataSource
 	if replace && r.dataSourceFactory != nil {
-		prepared, err = datasource.Prepare(ctx, func() (datasource.DataSource, error) { return r.dataSourceFactory(candidate) })
+		prepared, err = r.PrepareSource(ctx, candidate)
 		if err != nil {
 			return nil, &DataSourceError{Err: err}
 		}
@@ -647,7 +681,7 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 	enabled = stored.Enabled
 	var newSource datasource.DataSource
 	if enabled && r.dataSourceFactory != nil {
-		newSource, err = datasource.Prepare(ctx, func() (datasource.DataSource, error) { return r.dataSourceFactory(stored) })
+		newSource, err = r.PrepareSource(ctx, stored)
 		if err != nil {
 			return err
 		}
@@ -764,6 +798,8 @@ func (r *Registry) DeleteService(ctx context.Context, workspaceID, serviceIdenti
 
 // CreateLayer creates a new layer in a service.
 func (r *Registry) CreateLayer(ctx context.Context, workspaceID, serviceIdentifier string, input store.CreateLayerInput) (*Layer, error) {
+	r.publicationMu.RLock()
+	defer r.publicationMu.RUnlock()
 	r.mu.RLock()
 	if ws := r.workspacesByID[workspaceID]; ws != nil {
 		if ws.HasPublishedResourceID(input.PublicID) {
@@ -778,69 +814,13 @@ func (r *Registry) CreateLayer(ctx context.Context, workspaceID, serviceIdentifi
 		return nil, err
 	}
 
-	layer := &Layer{
-		ID:                  layerData.ID,
-		SourceLayer:         layerData.SourceLayer,
-		PublicID:            layerData.PublicID,
-		Title:               layerData.Title,
-		Description:         layerData.Description,
-		Enabled:             layerData.Enabled,
-		CRSDefault:          layerData.CRSDefault,
-		IsSQLView:           layerData.IsSQLView,
-		Public:              layerData.Public,
-		AllowedRoles:        layerData.AllowedRoles,
-		DefaultStyle:        layerData.DefaultStyle,
-		Styles:              append([]string(nil), layerData.Styles...),
-		NativeExtent:        cloneExtent(layerData.NativeExtent),
-		TileCacheQuotaBytes: layerData.TileCacheQuotaBytes,
-		TileCacheParameters: cloneTileCacheParameters(layerData.TileCacheParameters),
-		TileCacheGeneration: layerData.TileCacheGeneration,
-	}
-	// Copy dimensions from store layer to runtime layer
-	if len(layerData.Dimensions) > 0 {
-		layer.Dimensions = make([]*Dimension, len(layerData.Dimensions))
-		for i, dim := range layerData.Dimensions {
-			layer.Dimensions[i] = &Dimension{
-				Name:           dim.Name,
-				Units:          dim.Units,
-				SourceAxis:     dim.SourceAxis,
-				SourceProperty: dim.SourceProperty,
-				EndProperty:    dim.EndProperty,
-				Default:        dim.Default,
-				MultipleValues: dim.MultipleValues,
-				NearestValue:   dim.NearestValue,
-				Current:        dim.Current,
-				Extent:         dim.Extent,
-			}
-		}
-	}
-	// Copy SQL view config from store layer to runtime layer
-	if layerData.SQLViewConfig != nil {
-		layer.SQLViewConfig = &SQLViewConfig{
-			SQL:            layerData.SQLViewConfig.SQL,
-			GeometryColumn: layerData.SQLViewConfig.GeometryColumn,
-			GeometryType:   layerData.SQLViewConfig.GeometryType,
-			SRID:           layerData.SQLViewConfig.SRID,
-			IDColumn:       layerData.SQLViewConfig.IDColumn,
-			ReadOnly:       layerData.SQLViewConfig.ReadOnly,
-		}
-		if len(layerData.SQLViewConfig.Properties) > 0 {
-			layer.SQLViewConfig.Properties = make([]*SQLViewProperty, len(layerData.SQLViewConfig.Properties))
-			for i, prop := range layerData.SQLViewConfig.Properties {
-				layer.SQLViewConfig.Properties[i] = &SQLViewProperty{
-					Name: prop.Name,
-					Type: prop.Type,
-				}
-			}
-		}
-	}
-
+	layer := runtimeFeatureLayer(layerData)
 	// Add to service
 	r.mu.Lock()
 	ws, ok := r.workspacesByID[workspaceID]
 	if ok {
-		// Resolve service identifier (could be ID or name)
-		svc := ws.ResolveService(serviceIdentifier)
+		// A service name can change while the catalog write is in flight.
+		svc := ws.GetService(layerData.ServiceID)
 		if svc != nil {
 			svc.AddLayer(layer)
 		}
@@ -856,6 +836,8 @@ func (r *Registry) CreateLayer(ctx context.Context, workspaceID, serviceIdentifi
 
 // UpdateLayer updates a layer.
 func (r *Registry) UpdateLayer(ctx context.Context, workspaceID, serviceIdentifier, layerID string, input store.UpdateLayerInput) (*Layer, error) {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	// Resolve and verify ownership before mutating the backing store.
 	r.mu.RLock()
 	ws, ok := r.workspacesByID[workspaceID]
@@ -925,60 +907,7 @@ func (r *Registry) UpdateLayer(ctx context.Context, workspaceID, serviceIdentifi
 		svc.Layers[layerData.PublicID] = layer
 	}
 
-	layer.PublicID = layerData.PublicID
-	layer.Title = layerData.Title
-	layer.Description = layerData.Description
-	layer.Enabled = layerData.Enabled
-	layer.CRSDefault = layerData.CRSDefault
-	layer.Public = layerData.Public
-	layer.AllowedRoles = append([]string(nil), layerData.AllowedRoles...)
-	layer.DefaultStyle = layerData.DefaultStyle
-	layer.Styles = append([]string(nil), layerData.Styles...)
-	layer.NativeExtent = cloneExtent(layerData.NativeExtent)
-	layer.TileCacheQuotaBytes = layerData.TileCacheQuotaBytes
-	layer.TileCacheParameters = cloneTileCacheParameters(layerData.TileCacheParameters)
-	layer.TileCacheGeneration = layerData.TileCacheGeneration
-	// Copy dimensions from store layer to runtime layer
-	if len(layerData.Dimensions) > 0 {
-		layer.Dimensions = make([]*Dimension, len(layerData.Dimensions))
-		for i, dim := range layerData.Dimensions {
-			layer.Dimensions[i] = &Dimension{
-				Name:           dim.Name,
-				Units:          dim.Units,
-				SourceAxis:     dim.SourceAxis,
-				SourceProperty: dim.SourceProperty,
-				EndProperty:    dim.EndProperty,
-				Default:        dim.Default,
-				MultipleValues: dim.MultipleValues,
-				NearestValue:   dim.NearestValue,
-				Current:        dim.Current,
-				Extent:         dim.Extent,
-			}
-		}
-	} else {
-		layer.Dimensions = nil
-	}
-	// Copy SQL view config from store layer to runtime layer
-	if layerData.SQLViewConfig != nil {
-		layer.SQLViewConfig = &SQLViewConfig{
-			SQL:            layerData.SQLViewConfig.SQL,
-			GeometryColumn: layerData.SQLViewConfig.GeometryColumn,
-			GeometryType:   layerData.SQLViewConfig.GeometryType,
-			SRID:           layerData.SQLViewConfig.SRID,
-			IDColumn:       layerData.SQLViewConfig.IDColumn,
-			ReadOnly:       layerData.SQLViewConfig.ReadOnly,
-		}
-		if len(layerData.SQLViewConfig.Properties) > 0 {
-			layer.SQLViewConfig.Properties = make([]*SQLViewProperty, len(layerData.SQLViewConfig.Properties))
-			for i, prop := range layerData.SQLViewConfig.Properties {
-				layer.SQLViewConfig.Properties[i] = &SQLViewProperty{
-					Name: prop.Name,
-					Type: prop.Type,
-				}
-			}
-		}
-	}
-
+	*layer = *runtimeFeatureLayer(layerData)
 	// A layer-group map cache is keyed by the group identifier, so a child
 	// update must invalidate the workspace tile namespace as well.
 	if len(ws.GroupReferences(layer.PublicID)) > 0 {
@@ -992,6 +921,8 @@ func (r *Registry) UpdateLayer(ctx context.Context, workspaceID, serviceIdentifi
 
 // DeleteLayer deletes a layer.
 func (r *Registry) DeleteLayer(ctx context.Context, workspaceID, serviceIdentifier, layerID string) error {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	// Resolve and verify ownership before mutating the backing store.
 	r.mu.RLock()
 	ws, ok := r.workspacesByID[workspaceID]
@@ -1026,8 +957,7 @@ func (r *Registry) DeleteLayer(ctx context.Context, workspaceID, serviceIdentifi
 		return err
 	}
 
-	// Invalidate cache (layer removed)
-	r.invalidateLayerCache(workspaceID, layer.PublicID)
+	defer r.invalidateLayerCache(workspaceID, layer.PublicID)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1307,6 +1237,8 @@ func (r *Registry) DiscoverCoverages(ctx context.Context, workspaceID, serviceId
 
 // CreateCoverage persists and publishes a coverage in the runtime registry.
 func (r *Registry) CreateCoverage(ctx context.Context, workspaceID string, input store.CreateCoverageInput) (*Coverage, error) {
+	r.publicationMu.RLock()
+	defer r.publicationMu.RUnlock()
 	coverageStore, ok := r.store.(store.CoverageStore)
 	if !ok {
 		return nil, errors.New("coverage persistence is unavailable")
@@ -1341,6 +1273,8 @@ func (r *Registry) CreateCoverage(ctx context.Context, workspaceID string, input
 
 // UpdateCoverage updates mutable coverage publication metadata.
 func (r *Registry) UpdateCoverage(ctx context.Context, workspaceID, serviceID, coverageID string, input store.UpdateCoverageInput) (*Coverage, error) {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	coverageStore, ok := r.store.(store.CoverageStore)
 	if !ok {
 		return nil, errors.New("coverage persistence is unavailable")
@@ -1348,6 +1282,9 @@ func (r *Registry) UpdateCoverage(ctx context.Context, workspaceID, serviceID, c
 	old, err := coverageStore.GetCoverage(ctx, coverageID)
 	if err != nil {
 		return nil, err
+	}
+	if old.WorkspaceID != workspaceID || old.ServiceID != serviceID {
+		return nil, store.ErrNotFound
 	}
 	if input.PublicID != nil && *input.PublicID != old.PublicID {
 		r.mu.RLock()
@@ -1388,6 +1325,8 @@ func (r *Registry) UpdateCoverage(ctx context.Context, workspaceID, serviceID, c
 
 // DeleteCoverage removes a published coverage.
 func (r *Registry) DeleteCoverage(ctx context.Context, workspaceID, serviceID, coverageID string) error {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	coverageStore, ok := r.store.(store.CoverageStore)
 	if !ok {
 		return errors.New("coverage persistence is unavailable")
@@ -1397,6 +1336,10 @@ func (r *Registry) DeleteCoverage(ctx context.Context, workspaceID, serviceID, c
 		return err
 	}
 	r.mu.RLock()
+	if item.WorkspaceID != workspaceID || item.ServiceID != serviceID {
+		r.mu.RUnlock()
+		return store.ErrNotFound
+	}
 	if ws := r.workspacesByID[workspaceID]; ws != nil && len(ws.GroupReferences(item.PublicID)) > 0 {
 		r.mu.RUnlock()
 		return fmt.Errorf("%w: %s", ErrResourceReferenced, item.PublicID)

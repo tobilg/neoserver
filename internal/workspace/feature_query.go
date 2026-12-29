@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/tobilg/neoserver/internal/datasource"
@@ -27,6 +28,54 @@ func (l *Layer) StreamFeatures(ctx context.Context, ds datasource.DataSource, pa
 		return nil, fmt.Errorf("source does not support streaming SQL views")
 	}
 	return source.QuerySQLViewStream(ctx, config, params)
+}
+
+var ErrFeaturePageTooLarge = errors.New("feature page exceeds byte limit, request fewer features or properties")
+
+// QueryFeaturePage bounds the raw features retained for encoding. When the
+// caller requests a lookahead row, never copy or charge that extra feature.
+func (l *Layer) QueryFeaturePage(ctx context.Context, ds datasource.DataSource, params datasource.QueryParams, maxBytes int64, pageSize int) ([]json.RawMessage, bool, error) {
+	_, physical := ds.(datasource.StreamingDataSource)
+	_, view := ds.(datasource.SQLViewStreamingDataSource)
+	var features []json.RawMessage
+	var total int64
+	if (l.IsSQLView && view) || (!l.IsSQLView && physical) {
+		stream, err := l.StreamFeatures(ctx, ds, params)
+		if err != nil {
+			return nil, false, err
+		}
+		defer stream.Close()
+		for stream.Next() {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			if pageSize > 0 && len(features) == pageSize {
+				return features, true, nil
+			}
+			feature := stream.Feature()
+			total += int64(len(feature))
+			if maxBytes > 0 && total > maxBytes {
+				return nil, false, ErrFeaturePageTooLarge
+			}
+			features = append(features, append(json.RawMessage(nil), feature...))
+		}
+		return features, false, stream.Err()
+	}
+	features, err := l.QueryFeatures(ctx, ds, params)
+	if err != nil {
+		return nil, false, err
+	}
+	more := pageSize > 0 && len(features) > pageSize
+	if more {
+		features = features[:pageSize]
+	}
+	for _, feature := range features {
+		total += int64(len(feature))
+		if maxBytes > 0 && total > maxBytes {
+			return nil, false, ErrFeaturePageTooLarge
+		}
+	}
+	return features, more, ctx.Err()
 }
 
 // FeatureInfo and the query methods below resolve a publication, not a

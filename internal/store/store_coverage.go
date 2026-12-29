@@ -19,14 +19,15 @@ func marshalJSON(value any, fallback string) string {
 	return string(b)
 }
 
-func decodeJSONColumn(value any, target any) {
+func decodeJSONColumn(value any, target any) error {
 	if value == nil {
-		return
+		return nil
 	}
 	b, err := json.Marshal(value)
-	if err == nil {
-		_ = json.Unmarshal(b, target)
+	if err != nil {
+		return err
 	}
+	return json.Unmarshal(b, target)
 }
 
 func scanCoverage(scanner interface{ Scan(...any) error }) (*Coverage, error) {
@@ -62,16 +63,17 @@ func (s *DuckDBStore) CreateCoverage(ctx context.Context, input CreateCoverageIn
 	}
 	id := uuid.NewString()
 	now := time.Now().UTC()
-	workspaceID := input.WorkspaceID
-	if workspaceID == "" {
-		if err := s.read.QueryRowContext(ctx, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID).Scan(&workspaceID); err != nil {
-			if err == sql.ErrNoRows {
-				return nil, ErrNotFound
-			}
-			return nil, fmt.Errorf("resolve coverage workspace: %w", err)
+	var workspaceID string
+	if err := s.read.QueryRowContext(ctx, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID).Scan(&workspaceID); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
 		}
+		return nil, fmt.Errorf("resolve coverage workspace: %w", err)
 	}
-	_, err := s.execCapabilitiesMutation(ctx, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
+	if input.WorkspaceID != "" && workspaceID != input.WorkspaceID {
+		return nil, ErrNotFound
+	}
+	_, err := s.execPublicationMutation(ctx, &publicationName{"coverage", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
 		INSERT INTO coverages (`+coverageColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 	`, id, workspaceID, input.ServiceID, input.SourceCoverage, input.PublicID, input.Title,
@@ -195,7 +197,7 @@ func (s *DuckDBStore) UpdateCoverage(ctx context.Context, id string, input Updat
 	}
 	coverage.TileCacheGeneration++
 	coverage.UpdatedAt = time.Now().UTC()
-	_, err = s.execCapabilitiesMutation(ctx, "SELECT id FROM workspaces WHERE id = ?", coverage.WorkspaceID, `
+	_, err = s.execPublicationMutation(ctx, &publicationName{"coverage", id, coverage.PublicID}, "SELECT id FROM workspaces WHERE id = ?", coverage.WorkspaceID, `
 		UPDATE coverages SET public_id=?, title=?, description=?, enabled=?, public=?, allowed_roles=?,
 		 range_fields=?, dimensions=?, default_style=?, styles=?, resampling=?, wcs20_coverage_subtype=?, native_extent=?, tile_cache_quota_bytes=?,
 		 tile_cache_generation=?, updated_at=? WHERE id=?
@@ -251,7 +253,9 @@ func (s *DuckDBStore) GetWCSSettings(ctx context.Context, workspaceID string) (*
 		return nil, fmt.Errorf("get WCS settings: %w", err)
 	}
 	var settings WCSSettings
-	decodeJSONColumn(value, &settings)
+	if err := decodeJSONColumn(value, &settings); err != nil {
+		return nil, err
+	}
 	return &settings, nil
 }
 

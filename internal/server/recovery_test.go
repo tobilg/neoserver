@@ -22,6 +22,8 @@ import (
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/datasource/rastermosaic"
 	"github.com/tobilg/neoserver/internal/mosaiccatalog"
+	"github.com/tobilg/neoserver/internal/staccatalog"
+	"github.com/tobilg/neoserver/internal/stacmodel"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/tilecache"
 	"github.com/tobilg/neoserver/internal/tiles"
@@ -36,6 +38,8 @@ func recoveryConfig(t *testing.T, root, key, source string) conf.Config {
 	}
 	cfg.Store.Path = filepath.Join(root, "catalog.duckdb")
 	cfg.Store.EncryptionKey = key
+	cfg.STAC.Enabled = true
+	cfg.STAC.DatabasePath = filepath.Join(root, "stac.duckdb")
 	cfg.Server.HttpHost = "127.0.0.1"
 	cfg.Server.HttpPort = 0
 	cfg.Server.UrlBase = "http://neoserver.test/base"
@@ -241,6 +245,35 @@ func TestRestoreConsistencySetRecoversDurableState(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stacDB, err := staccatalog.Open(originalCfg.STAC.DatabasePath, key, originalCfg.STAC.MaxItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stacDB.PutCollection(ctx, control.ID, staccatalog.Collection{Document: stacmodel.Collection("scenes", "Scenes", "Scenes", "other", nil)}, true); err != nil {
+		t.Fatal(err)
+	}
+	var item stacmodel.Document
+	if err := json.Unmarshal([]byte(stacItemJSON("scenes", "one")), &item); err != nil {
+		t.Fatal(err)
+	}
+	item["links"] = []any{map[string]any{"rel": "collection", "href": "https://example.org/collections/scenes"}}
+	if err := stacDB.PutItem(ctx, control.ID, "scenes", item, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := stacDB.BindLocalAsset(ctx, control.ID, "", staccatalog.LocalAsset{CollectionID: "scenes", ItemID: "one", Key: "data", Path: fixture, MediaType: "image/tiff"}); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := stacDB.CreateJob(ctx, control.ID, "scenes", "import", "uploading", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stacDB.Import(ctx, staged, strings.NewReader(stacItemJSON("scenes", "pending")), "https://example.org/stac/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := stacDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	backupRoot := filepath.Join(t.TempDir(), "backup")
 	if err := copyConsistencyTree(originalRoot, backupRoot); err != nil {
 		t.Fatal(err)
@@ -288,6 +321,18 @@ func TestRestoreConsistencySetRecoversDurableState(t *testing.T) {
 	}()
 
 	waitForRecoveredDeletion(t, restoredCatalog, operation.ID)
+	stacJob, err := srv.stac.Catalog.GetJob(ctx, control.ID, staged.ID)
+	if err != nil || stacJob.Status != "ready" {
+		t.Fatalf("restored STAC import: %+v %v", stacJob, err)
+	}
+	preview, err := srv.stac.Catalog.PreviewJob(ctx, control.ID, staged.ID)
+	if err != nil || len(preview) != 1 || preview[0]["id"] != "pending" {
+		t.Fatalf("restored STAC preview: %+v %v", preview, err)
+	}
+	binding, err := srv.stac.Catalog.LocalAsset(ctx, control.ID, "scenes", "one", "data")
+	if err != nil || binding.Path != fixture {
+		t.Fatalf("restored STAC binding: %+v %v", binding, err)
+	}
 	// A retained input without a managed output must relocate too. This uses
 	// the pre-v24 ownership fallback and a real transform after restoration.
 	pendingPlan := store.ImportPlan{ServiceName: "restored-pending", Layers: []store.ImportLayerPlan{{SourceLayer: "points", PublicID: "restored-pending", GeometryColumn: "geom", SourceSRID: 4326, TargetSRID: 4326, Enabled: true}}}

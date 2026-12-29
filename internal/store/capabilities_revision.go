@@ -23,6 +23,31 @@ func (s *DuckDBStore) GetCapabilitiesRevision(ctx context.Context, workspaceID s
 // same transaction. Resolve ownership before deletion as well as insertion.
 // The selector is an internal SQL statement, never client input.
 func (s *DuckDBStore) execCapabilitiesMutation(ctx context.Context, selector string, owner any, query string, args ...any) (sql.Result, error) {
+	return s.execPublicationMutation(ctx, nil, selector, owner, query, args...)
+}
+
+// The catalog has a single writer connection. Checking inside the same
+// transaction as the write also serializes competing imports and renames.
+type publicationName struct{ kind, id, publicID string }
+
+func checkPublication(ctx context.Context, tx *sql.Tx, ws string, name publicationName) error {
+	var conflict bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM layers l JOIN services s ON l.service_id=s.id
+ WHERE s.workspace_id=? AND l.public_id=? AND NOT (?='layer' AND l.id=?)
+ UNION ALL SELECT 1 FROM coverages WHERE workspace_id=? AND public_id=? AND NOT (?='coverage' AND id=?)
+ UNION ALL SELECT 1 FROM layer_groups WHERE workspace_id=? AND public_id=? AND NOT (?='group' AND id=?))`,
+		ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id).Scan(&conflict)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		return ErrDuplicateKey
+	}
+	return nil
+}
+
+func (s *DuckDBStore) execPublicationMutation(ctx context.Context, name *publicationName, selector string, owner any, query string, args ...any) (sql.Result, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -35,6 +60,11 @@ func (s *DuckDBStore) execCapabilitiesMutation(ctx context.Context, selector str
 			return nil, ErrNotFound
 		}
 		if err != nil {
+			return nil, err
+		}
+	}
+	if name != nil {
+		if err := checkPublication(ctx, tx, workspaceID, *name); err != nil {
 			return nil, err
 		}
 	}

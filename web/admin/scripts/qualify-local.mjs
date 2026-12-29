@@ -226,7 +226,7 @@ async function phase(name, concurrency, seconds, paths, fresh = false) {
 try {
   const initialized = execFileSync(
     binary,
-    ["init", "--store-path", join(root, "catalog.duckdb")],
+    ["init", "--devel", "--store-path", join(root, "catalog.duckdb")],
     { env, cwd: root, encoding: "utf8" },
   );
   token = initialized

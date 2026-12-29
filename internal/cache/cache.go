@@ -217,6 +217,9 @@ type Manager struct {
 
 	mu        sync.RWMutex
 	loadGroup singleflight.Group
+	fillMu    sync.Mutex
+	draining  bool
+	fills     sync.WaitGroup
 }
 
 // NewManager creates a new cache manager.
@@ -529,19 +532,18 @@ func (m *Manager) LoadCount(ctx context.Context, key string, loader func(context
 		value, err := load()
 		return value.(int), false, err
 	}
-	ch := m.loadGroup.DoChan(token.CoalescingKey(string(CacheTypeCounts)+":"+key), load)
-	select {
-	case <-ctx.Done():
-		return 0, false, ctx.Err()
-	case result := <-ch:
-		if result.Shared {
-			m.loadsShared[CacheTypeCounts].Add(1)
-		}
-		if result.Err != nil {
-			return 0, result.Shared, result.Err
-		}
-		return result.Val.(int), result.Shared, nil
+	result, err := m.sharedLoad(ctx, token.CoalescingKey(string(CacheTypeCounts)+":"+key), load)
+	if err != nil {
+		return 0, false, err
 	}
+
+	if result.Shared {
+		m.loadsShared[CacheTypeCounts].Add(1)
+	}
+	if result.Err != nil {
+		return 0, result.Shared, result.Err
+	}
+	return result.Val.(int), result.Shared, nil
 }
 
 // LoadBytes coalesces concurrent misses while leaving admission best-effort.
@@ -572,21 +574,20 @@ func (m *Manager) LoadBytes(ctx context.Context, kind CacheType, key string, ttl
 		}
 		return value.([]byte), LoadSourceLoaded, nil
 	}
-	ch := m.loadGroup.DoChan(token.CoalescingKey(string(kind)+":"+key), load)
-	select {
-	case <-ctx.Done():
-		return nil, LoadSourceShared, ctx.Err()
-	case result := <-ch:
-		source := LoadSourceLoaded
-		if result.Shared {
-			m.loadsShared[kind].Add(1)
-			source = LoadSourceShared
-		}
-		if result.Err != nil {
-			return nil, source, result.Err
-		}
-		return result.Val.([]byte), source, nil
+	result, err := m.sharedLoad(ctx, token.CoalescingKey(string(kind)+":"+key), load)
+	if err != nil {
+		return nil, LoadSourceShared, err
 	}
+
+	source := LoadSourceLoaded
+	if result.Shared {
+		m.loadsShared[kind].Add(1)
+		source = LoadSourceShared
+	}
+	if result.Err != nil {
+		return nil, source, result.Err
+	}
+	return result.Val.([]byte), source, nil
 }
 
 func (m *Manager) fillContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -785,6 +786,7 @@ func (m *Manager) InvalidateLayer(workspaceID, layerID string) {
 	m.InvalidateFeatures(workspaceID)
 	// Invalidate tiles that might contain this layer
 	m.InvalidateTiles(workspaceID)
+	m.invalidateScope(CacheTypeCounts, workspaceID)
 }
 
 // ClearAll clears all caches.

@@ -4435,6 +4435,11 @@
       },
       "Service": {
         "properties": {
+          "available": {
+            "description": "An enabled runtime data source is loaded. Use test-connection for a live probe.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "cache_settings": {
             "properties": {
               "features_enabled": {
@@ -4517,6 +4522,11 @@
       },
       "ServiceConnectionInput": {
         "properties": {
+          "available": {
+            "description": "An enabled runtime data source is loaded. Use test-connection for a live probe.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "cache_settings": {
             "properties": {
               "features_enabled": {

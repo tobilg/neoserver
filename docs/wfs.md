@@ -117,6 +117,8 @@ WFS Transaction supports insert, update, replace, and delete for writable source
 
 Transactions are atomic and may reference layers from only one service. The database account needs the corresponding table privileges.
 
+An insert may restore a matching `gml:id` such as `Autos.5` when an integer column has an immediate unique index and an ascending, noncycling sequence with increment and cache size one. The requested value must be between the sequence start and its observed high-water mark. This check cannot prove which client previously held the ID. A conflicting row or an ineligible sequence causes the server to use a generated ID. Always use the identifier in the TransactionResponse. Lock expiry during post-commit cleanup preserves the successful response.
+
 ~~~bash
 curl -X POST \
   http://localhost:9000/workspaces/acme/wfs \

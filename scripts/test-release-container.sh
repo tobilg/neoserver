@@ -27,7 +27,7 @@ docker run --rm --entrypoint sh "$image" -ec '
   done
 '
 docker run --rm -v "$volume:/data" -e NEOSRV_STORE_KEY=abc123 \
-  "$image" init --store-path /data/neoserver.db >/dev/null
+  "$image" init --devel --store-path /data/neoserver.db >/dev/null
 docker run -d --name "$container" -p 127.0.0.1::9000 -v "$volume:/data" \
   -e NEOSRV_STORE_KEY=abc123 -e NEOSRV_SERVER_HTTPHOST=0.0.0.0 \
   -e NEOSRV_SERVER_URLBASE=http://localhost:9000 \

@@ -4,7 +4,7 @@ neoserver can run as a native binary or a container. Every deployment must initi
 
 ## Runtime requirements
 
-Native builds require Go 1.26.8, a C toolchain for DuckDB's CGO bindings, the GDAL development/runtime libraries, and access to the configured datasource systems. Build with:
+Native builds require Go 1.26.12, a C toolchain for DuckDB's CGO bindings, the GDAL development/runtime libraries, and access to the configured datasource systems. Build with:
 
 ~~~bash
 make build
@@ -94,7 +94,7 @@ Reuse the same store path and NEOSRV_STORE_KEY on every start. A missing store o
 
 ### The store key cannot be rotated
 
-NEOSRV_STORE_KEY is fixed when `init` creates the catalog, and neoserver has no command to re-encrypt an existing catalog or its backups under a new key. `serve` only warns about a key shorter than 32 bytes; it does not refuse one, so generate the key with `openssl rand -hex 32` before the first `init`, not afterwards.
+NEOSRV_STORE_KEY is fixed when `init` creates the catalog, and neoserver has no command to re-encrypt an existing catalog or its backups under a new key. Generate a random key with `openssl rand -hex 32` before the first `init`. Initialization requires at least 32 bytes. Only disposable local fixtures should use `init --devel` to bypass that minimum. Existing catalogs with shorter keys still open with a warning.
 
 **A leaked store key means re-initializing.** Anyone holding the key and a copy of the catalog, including any backup made with that key, can read everything in it: the JWT signing key, API key records, session state, and datasource connection passwords. To recover:
 
@@ -179,7 +179,7 @@ WFS feature locks now persist stable source keys independently of publication na
 
 Do not copy DuckDB files while neoserver is writing them. Stop the server cleanly (or otherwise quiesce all writers), capture every enabled state component, and restore them together before starting the replacement process. The catalog and audit database form one consistency set because pending audit events live in the catalog and delivery to the audit database is idempotent. Pending catalog deletion, import publication, import rollback, and audit-delivery operations resume after restore. Managed import paths are reconciled beneath the configured restored `Importer.Root` before workspace data sources open. Test restoration by polling pending operations, checking readiness, and exercising representative OGC requests. Source data stores require their own consistent backup policy.
 
-`make test-recovery` runs the repository's deterministic restore drill. It closes all writers; copies the encrypted catalog, managed imports, audit history, filesystem tile cache, mosaic catalog, and style assets; and reopens them at new paths with the original key. It verifies a surviving published import, interrupted publication and rollback reconciliation, audit outbox delivery and retention, a custom tile matrix definition, a resumed tombstoned deletion, representative OGC requests, and source-raster survival. Run an equivalent drill against deployment-specific paths and copy the complete S3 payload prefix when S3 caching is enabled. A wrong key or missing main catalog must fail before serving traffic.
+`make test-recovery` runs the repository's deterministic restore drill. It closes all writers; copies the encrypted catalog, managed imports, audit history, filesystem tile cache, mosaic catalog, STAC catalog, and style assets; and reopens them at new paths with the original key. It verifies a staged STAC import and local asset binding, a surviving published import, interrupted publication and rollback reconciliation, audit outbox delivery and retention, a custom tile matrix definition, a resumed tombstoned deletion, representative OGC requests, and source-raster survival. Run an equivalent drill against deployment-specific paths and copy the complete S3 payload prefix when S3 caching is enabled. A wrong key or missing main catalog must fail before serving traffic. Record the age of the restored backup and elapsed time through the first successful critical read. Compare both with your recovery objectives. Rehearse key retrieval separately. If all copies of the key are lost, restore from an independently accessible consistency set or rebuild the catalog. Run `make test-s3-lease-integration` against its disposable MinIO fixture to exercise ownership transfer.
 
 ## Public URLs and reverse proxies
 
@@ -221,7 +221,9 @@ See [Authentication and authorization](authentication.md).
 
 Audit delivery is fail-open for the completed request but fail-ready for operations: a direct audit failure queues the event durably in the catalog and changes the audit readiness check to `failed` until the backlog drains. Graceful shutdown retries pending delivery within `Audit.ShutdownTimeoutSec` and returns an error without deleting undelivered events when that deadline expires. Alert immediately on `neoserver.audit.events_lost`; alert on sustained `neoserver.audit.degraded`, `pending_events`, `write_failures`, or `retention_failures` for longer than the configured retry interval.
 
-SIGINT and SIGTERM trigger graceful HTTP shutdown with a ten-second timeout. Allow at least that period before forcefully stopping a container.
+A service response reports `available` when an enabled data source is loaded. At startup, a failed source emits a structured warning. The server retries missing sources sequentially after one minute, allowing 30 seconds per preparation. Monitor the service list, use the authenticated connection test for live diagnostics and probe a representative feature or tile from each critical publication. External source availability is independent of process readiness.
+
+SIGINT and SIGTERM allow ten seconds for HTTP requests to drain. Set the supervisor grace period above 20 seconds plus the cache fill timeout and the sum of enabled importer, audit, tile job, mosaic and telemetry shutdown timeouts. Listener and shutdown failures return a nonzero exit status. The sample Compose deployment allows four minutes.
 
 OpenTelemetry export and pprof are opt-in. pprof is mounted below /api/v1/debug/pprof and requires a super_admin identity and secure transport. See [Performance and observability](performance.md).
 

@@ -29,7 +29,7 @@ Initialize the store:
 
 ~~~bash
 docker compose build server
-docker compose run --rm --no-deps server init --store-path /data/neoserver.db
+docker compose run --rm --no-deps server init --devel --store-path /data/neoserver.db
 ~~~
 
 The command prints a super_admin bootstrap token that expires after 24 hours. Copy it into your shell:

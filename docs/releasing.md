@@ -1,6 +1,6 @@
 # Building and releasing
 
-Build with Go 1.26.8 or newer in a supported Go release line. The previous Go
+Build with Go 1.26.12 or newer in a supported Go release line. The previous Go
 1.25.12 toolchain has reachable standard-library advisories, and Go 1.25 is now
 outside upstream's two-release support window. See the
 [Go release policy and fixes](https://go.dev/doc/devel/release).

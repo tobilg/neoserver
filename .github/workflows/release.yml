@@ -26,7 +26,7 @@ jobs:
       VERSION: ${{ inputs.version || github.ref_name }}
       QUALIFICATIONS: ${{ toJSON(needs) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -102,9 +102,9 @@ jobs:
       IMAGE: docker.io/tobilg/neoserver
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Collect the qualified artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: neoserver-${{ github.ref_name }}-linux-amd64
       - name: Verify the artifacts against their checksums

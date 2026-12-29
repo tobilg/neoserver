@@ -8,6 +8,8 @@ import (
 )
 
 func (r *Registry) CreateLayerGroup(ctx context.Context, workspaceID string, input store.CreateLayerGroupInput, maxDepth int) (*LayerGroup, error) {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	groupStore, ok := r.store.(store.LayerGroupStore)
@@ -34,6 +36,8 @@ func (r *Registry) CreateLayerGroup(ctx context.Context, workspaceID string, inp
 }
 
 func (r *Registry) UpdateLayerGroup(ctx context.Context, workspaceID, id string, input store.UpdateLayerGroupInput, maxDepth int) (*LayerGroup, error) {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	groupStore, ok := r.store.(store.LayerGroupStore)
@@ -90,6 +94,8 @@ func (r *Registry) UpdateLayerGroup(ctx context.Context, workspaceID, id string,
 }
 
 func (r *Registry) DeleteLayerGroup(ctx context.Context, workspaceID, id string) error {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	groupStore, ok := r.store.(store.LayerGroupStore)

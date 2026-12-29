@@ -10,15 +10,17 @@ test("guide supports keyboard dialog entry, dismissal and restoration", async ({
   await expect(
     page.getByText("Publish your first dataset", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Add store", exact: true }).focus();
+  const addStore = page
+    .locator('[data-slot="card"]')
+    .filter({ hasText: "Publish your first dataset" })
+    .getByRole("button", { name: "Add store", exact: true });
+  await addStore.focus();
   await page.keyboard.press("Enter");
   await expect(
     page.getByRole("dialog", { name: "Connect a store" }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("button", { name: "Add store", exact: true }),
-  ).toBeFocused();
+  await expect(addStore).toBeFocused();
   await page.getByRole("button", { name: "Hide guide" }).click();
   await page.reload();
   await expect(

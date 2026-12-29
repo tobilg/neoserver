@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/tobilg/neoserver/internal/datasource"
+
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/tilecache"
@@ -175,12 +175,12 @@ func (h *handler) testExistingServiceConnection(w http.ResponseWriter, r *http.R
 
 func (h *handler) runConnectionTest(w http.ResponseWriter, r *http.Request, service *store.Service) {
 	started := time.Now()
-	source, err := datasource.Prepare(r.Context(), func() (datasource.DataSource, error) { return datasource.CreateFromService(service) })
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	// Preparation includes the live health check.
+	source, err := h.registry.PrepareSource(ctx, service)
 	if err == nil {
 		defer source.Close()
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		err = source.Health(ctx)
 	}
 	duration := float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {

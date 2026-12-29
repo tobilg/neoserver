@@ -17,7 +17,9 @@ func (s *DuckDBStore) GetWMTSSettings(ctx context.Context, workspaceID string) (
 		return nil, fmt.Errorf("get WMTS settings: %w", err)
 	}
 	settings := DefaultWMTSSettings()
-	decodeJSONColumn(raw, &settings)
+	if err := decodeJSONColumn(raw, &settings); err != nil {
+		return nil, err
+	}
 	return &settings, nil
 }
 

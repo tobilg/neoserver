@@ -77,13 +77,17 @@ Server.UrlBase must be an absolute HTTP(S) URL and is required for non-loopback 
 
 Datasource.AllowedPaths is a deny-by-default doublestar glob allowlist for local files and remote URLs. The default, `["./data/sources/**", "./data/imports/**"]`, matches the container image (`/data/sources/**`, `/data/imports/**`) and deliberately excludes the server's own state under `./data` (catalog, audit, tile cache, mosaic index, remote cache). Never allowlist a directory that contains that state. Datasource.DatabaseHosts (default empty) lists the PostGIS endpoints, `host` or `host:port`, that workspace administrators may connect services to; any other endpoint requires `super_admin` (see [PostGIS](data-sources.md#postgis)). The allowlist is process-wide: every workspace administrator can publish any file it permits, so workspace isolation does not extend to allowlisted files. RemoteCachePath, RemoteMaxBytes, and RemoteTimeoutSec control downloads. RemoteCacheMaxBytes (default 10 GiB, at least RemoteMaxBytes, 0 disables) and RemoteCacheMaxAgeSec (default 0, disabled) bound the download cache: when a remote datasource is opened, downloads unused past the age limit are evicted, then the least recently used ones until the cache fits. Downloads held by open datasources are never evicted. When the origin is unreachable or answers with a 5xx status, the cached copy is served; other errors such as 404 are not masked. Managed imports keep their own copy of an HTTPS source under `Importer.TemporaryDirectory`. MosaicMaxGranules bounds managed raster-mosaic service initialization; WMS.MaxMosaicGranulesPerRender separately limits each portrayed selection.
 
-Database settings provide defaults and pool sizing for database-backed operation: URL, schemas, table includes/excludes, open and idle connection counts, and connection lifetimes. Per-workspace PostGIS services carry their own connection information.
+Each PostGIS service has a primary pool and a restricted SQL view pool. Both start with zero minimum connections. Only the primary pool is probed on open. Each pool defaults to `Database.MaxOpenConns=25`, `MaxIdleConns=5`, `ConnMaxLifetimeSec=3600` and `ConnMaxIdleTimeSec=600`. Service connection fields override these defaults. An explicit `max_idle_conns: 0` closes connections on release.
+
+`Database.MaxTotalConns` (default 100, zero disables) caps simultaneous PostGIS connections across both pools of every service in this server, including connection tests and replacement pools. New dials fail immediately at the cap. Leave headroom for administration and replacement, and reduce idle limits for large catalogs. This setting is independent of `Store.MaxConnections`.
 
 See [Data sources](data-sources.md).
 
 ## Paging and metadata
 
 Paging.LimitDefault and Paging.LimitMax control OGC API feature pages; Paging.MaxOffset optionally rejects deep offset scans. Paging.CountTimeoutMS (default 5000) bounds the exact count used for `numberMatched`; when the deadline is exceeded, the page is returned without that optional member. Metadata.Title and Metadata.Description populate server metadata. Website.BasemapUrl configures the UI basemap.
+
+`Paging.MaxResponseBytes` (default 64 MiB, zero disables) limits OGC API feature pages. `WFS.MaxOutputBytes` (default 256 MiB) also applies to JSON and GML GetFeature pages. Both limits apply to retained raw features and the encoded response before caching. Reduce the requested page size or select fewer properties when a page exceeds the limit. A single geometry, encoder buffers and non-streaming source results can still require additional memory.
 
 Workspace OGC settings can override paging and metadata within the server ceilings.
 
@@ -114,7 +118,7 @@ Advanced portrayal extensions are disabled by default. An extension must be pres
 
 ## SpatioTemporal Asset Catalog
 
-`STAC.Enabled` defaults to false. Set `STAC.DatabasePath` to a separate encrypted DuckDB database (default `./data/stac.duckdb`). `MaxItems` defaults to 1,000,000 active Items across all workspaces; `MaxUploadBytes` to 1 GiB; `WorkerCount` to 1; and `RefreshIntervalSec` to 900 seconds (minimum 60). Each workspace also has enabled/public settings, both false by default. Environment variables follow the usual convention, such as `NEOSRV_STAC_ENABLED=true`. See [STAC](stac.md) for publication, search, asset access and operational limits.
+`STAC.Enabled` defaults to false. Set `STAC.DatabasePath` to a separate encrypted DuckDB database (default `./data/stac.duckdb`). `MaxItems` defaults to 1,000,000 active Items across all workspaces; `MaxUploadBytes` to 1 GiB, `UploadTimeoutSec` to 900 seconds and `UploadIdleTimeoutSec` to 60 seconds; `WorkerCount` to 1; and `RefreshIntervalSec` to 900 seconds (minimum 60). Each workspace also has enabled/public settings, both false by default. Environment variables follow the usual convention, such as `NEOSRV_STAC_ENABLED=true`. See [STAC](stac.md) for publication, search, asset access and operational limits.
 
 ## Managed imports and audit history
 

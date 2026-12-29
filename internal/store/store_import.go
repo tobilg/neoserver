@@ -495,6 +495,9 @@ func (s *DuckDBStore) PublishImport(ctx context.Context, input PublishImportInpu
 	}
 	layers := make([]*Layer, 0, len(input.Layers))
 	for _, item := range input.Layers {
+		if err := checkPublication(ctx, tx, input.WorkspaceID, publicationName{kind: "layer", publicID: item.PublicID}); err != nil {
+			return nil, nil, err
+		}
 		id := uuid.NewString()
 		crs := item.CRSDefault
 		if crs == 0 {

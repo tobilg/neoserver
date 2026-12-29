@@ -10,9 +10,9 @@ test("only supported Node LTS lines are accepted", () => {
     assert.equal(supportedNode(version), false);
 });
 test("Go patch-level minimum is enforced", () => {
-  for (const version of ["go version go1.26.8 darwin/arm64", "go1.27.0"])
+  for (const version of ["go version go1.26.12 darwin/arm64", "go1.27.0"])
     assert.equal(supportedGo(version), true);
-  for (const version of ["go1.26.7", "go1.25.9", "", "devel"])
+  for (const version of ["go1.26.11", "go1.26.10", "go1.26.8", "go1.25.9", "", "devel"])
     assert.equal(supportedGo(version), false);
 });
 test("occupied ports fail without killing their owner", async () => {
@@ -52,7 +52,7 @@ test("doctor accepts a complete supported toolchain", () => {
         stdout:
           command === "go"
             ? args[0] === "version"
-              ? "go version go1.26.8 linux/amd64"
+              ? "go version go1.26.12 linux/amd64"
               : "1\n"
             : "ok",
       }),

@@ -64,7 +64,7 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        /app/neoserver init --store-path /state/neoserver.db > /state/init.log
+        /app/neoserver init --devel --store-path /state/neoserver.db > /state/init.log
         awk '/^Bootstrap Access Token/{getline; print; exit}' /state/init.log > /state/token
         test -s /state/token
         chmod 0666 /state/neoserver.db /state/token

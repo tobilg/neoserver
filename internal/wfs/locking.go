@@ -245,9 +245,17 @@ func (ls *LockStore) deletePersistedLock(lockID string) {
 }
 
 func (ls *LockStore) ReleaseLockOwned(lockID, ownerID string) error {
+	return ls.releaseOwned(lockID, ownerID, false)
+}
+
+func (ls *LockStore) releaseOwned(lockID, ownerID string, committed bool) error {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	lock, exists := ls.locks[lockID]
+	if !exists && committed {
+		// Expiry may have already removed the lock while the source committed.
+		return nil
+	}
 	if !exists {
 		return fmt.Errorf("lock not found: %s", lockID)
 	}

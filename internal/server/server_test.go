@@ -412,25 +412,25 @@ func (m *mockStore) DeleteWFSStoredQuery(ctx context.Context, workspaceID, query
 
 // Workspace settings operations
 func (m *mockStore) GetWMSSettings(ctx context.Context, workspaceID string) (*store.WMSSettings, error) {
-	return nil, store.ErrNotFound
+	return &store.WMSSettings{}, nil
 }
 func (m *mockStore) UpdateWMSSettings(ctx context.Context, workspaceID string, settings store.WMSSettings) error {
 	return nil
 }
 func (m *mockStore) GetWFSSettings(ctx context.Context, workspaceID string) (*store.WFSSettings, error) {
-	return nil, store.ErrNotFound
+	return &store.WFSSettings{}, nil
 }
 func (m *mockStore) UpdateWFSSettings(ctx context.Context, workspaceID string, settings store.WFSSettings) error {
 	return nil
 }
 func (m *mockStore) GetOGCAPISettings(ctx context.Context, workspaceID string) (*store.OGCAPISettings, error) {
-	return nil, store.ErrNotFound
+	return &store.OGCAPISettings{}, nil
 }
 func (m *mockStore) UpdateOGCAPISettings(ctx context.Context, workspaceID string, settings store.OGCAPISettings) error {
 	return nil
 }
 func (m *mockStore) GetOGCTilesAPISettings(ctx context.Context, workspaceID string) (*store.OGCTilesAPISettings, error) {
-	return nil, store.ErrNotFound
+	return &store.OGCTilesAPISettings{}, nil
 }
 func (m *mockStore) UpdateOGCTilesAPISettings(ctx context.Context, workspaceID string, settings store.OGCTilesAPISettings) error {
 	return nil

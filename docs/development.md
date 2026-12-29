@@ -4,7 +4,7 @@ neoserver is a Go application with workspace-scoped protocol handlers, a managem
 
 ## One-command contributor startup
 
-Install Node 24 (or 22.22+), npm, Go 1.26.8+, a C/C++ toolchain and GDAL development files. On macOS, use `xcode-select --install` and `brew install gdal`; on Debian/Ubuntu, install `build-essential libgdal-dev gdal-bin`. Then from the repository root:
+Install Node 24 (or 22.22+), npm, Go 1.26.12+, a C/C++ toolchain and GDAL development files. On macOS, use `xcode-select --install` and `brew install gdal`; on Debian/Ubuntu, install `build-essential libgdal-dev gdal-bin`. Then from the repository root:
 
 ```bash
 make doctor
@@ -62,19 +62,20 @@ make build
 go build ./cmd/neoserver
 ~~~
 
-Use the supported Go toolchain declared in `go.mod` (currently Go 1.26.8).
+Use the supported Go toolchain declared in `go.mod` (currently Go 1.26.12).
 On macOS, use the Make targets or pass
 `-ldflags=-extld=$PWD/scripts/native-linker.sh` to a Go-only build/test.
 The wrapper selects the C driver when DuckDB already links `libc++`, and
-the C++ driver when GDAL-only tests need an implicit runtime. GDAL linkage is
-owned by `godal`; our multidimensional bridge imports only GDAL's compiler
-flags through `gdal-headers.pc`. No linker warnings are suppressed.
+the C++ driver when GDAL-only tests need an implicit runtime. Both `godal` and
+our multidimensional bridge resolve GDAL through `pkg-config gdal`, so the
+wrapper also passes `-lgdal` to the linker once. No linker warnings are
+suppressed.
 
 For local startup:
 
 ~~~bash
 export NEOSRV_STORE_KEY=abc123
-./neoserver init --store-path ./data/neoserver.db
+./neoserver init --devel --store-path ./data/neoserver.db
 ./neoserver serve --debug
 ~~~
 
@@ -247,7 +248,7 @@ and opened operational dialogs have dedicated regressions. Common middleware
 errors use the server's shared error schema even where an older operation omits
 an explicit error response declaration.
 CI runs both development and production-asset browser suites alongside unit tests, schema/provenance checks, and the unchanged
-250 KiB initial-JavaScript budget. Maps and larger workflow routes load lazily.
+300 KiB initial-JavaScript budget. Maps and larger workflow routes load lazily.
 The budget check walks static imports in Vite's build manifest and counts shared
 chunks once; lazy chunks are not classified by their filenames.
 

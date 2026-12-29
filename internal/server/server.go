@@ -42,12 +42,14 @@ import (
 
 	// Import datasource implementations to register their factory functions
 	_ "github.com/tobilg/neoserver/internal/datasource/geoparquet"
-	_ "github.com/tobilg/neoserver/internal/datasource/postgis"
+	"github.com/tobilg/neoserver/internal/datasource/postgis"
 	_ "github.com/tobilg/neoserver/internal/datasource/rasterfile"
 	_ "github.com/tobilg/neoserver/internal/datasource/vectorfile"
 )
 
 type Server struct {
+	stopRecovery    context.CancelFunc
+	recoveryDone    chan struct{}
 	cfg             conf.Config
 	logger          *slog.Logger
 	http            *http.Server
@@ -178,7 +180,18 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 	}
 	// Initialize workspace registry with data source factory
 	duckdbsource.ConfigureManagedResolver(managedAssetResolver(s))
-	registry := workspace.NewRegistry(s, datasource.CreateFromService)
+	defaults := postgis.DefaultConfig()
+	if cfg.Database.MaxOpenConns > 0 {
+		defaults.MaxOpenConns = cfg.Database.MaxOpenConns
+	}
+	defaults.MaxIdleConns = cfg.Database.MaxIdleConns
+	if cfg.Database.ConnMaxLifetime > 0 {
+		defaults.ConnMaxLifetime = cfg.Database.ConnMaxLifetime
+	}
+	if cfg.Database.ConnMaxIdleTime > 0 {
+		defaults.ConnMaxIdleTime = cfg.Database.ConnMaxIdleTime
+	}
+	registry := workspace.NewRegistry(s, postgis.ServiceFactory(defaults, cfg.Database.MaxTotalConns))
 	registry.SetCacheManager(cacheManager)
 	var tileJobManager *tilejobs.Manager
 	var stacManager *stacsource.Manager
@@ -217,6 +230,7 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 		}
 	}
 
+	registry.SetLogger(logger)
 	// Load existing workspaces from store
 	if err := registry.Load(ctx); err != nil {
 		cleanupTileResources()
@@ -495,7 +509,14 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 		IdleTimeout:       60 * time.Second,
 	}
 
+	recoveryCtx, stopRecovery := context.WithCancel(context.Background())
+	recoveryDone := make(chan struct{})
+	go func() {
+		defer close(recoveryDone)
+		registry.RecoverUnavailable(recoveryCtx, time.Minute)
+	}()
 	return &Server{
+		stopRecovery: stopRecovery, recoveryDone: recoveryDone,
 		cfg:             cfg,
 		logger:          logger,
 		http:            httpServer,
@@ -547,65 +568,94 @@ func (s *Server) cleanupBrowserSessions(ctx context.Context, interval time.Durat
 	}
 }
 
-func (s *Server) Shutdown(ctx context.Context) error {
-	s.logger.Info("http server shutting down")
-	err := s.http.Shutdown(ctx)
+const httpDrainTimeout = 10 * time.Second
+
+// ShutdownBudget includes sequential worker drains plus a final cleanup margin.
+func (s *Server) ShutdownBudget() time.Duration {
+	seconds := 10
 	if s.importer != nil {
-		jobsCtx := ctx
-		if timeout := time.Duration(s.cfg.Importer.ShutdownTimeoutSec) * time.Second; timeout > 0 {
-			var cancel context.CancelFunc
-			jobsCtx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
-		_ = s.importer.Close(jobsCtx)
+		seconds += s.cfg.Importer.ShutdownTimeoutSec
 	}
 	if s.audit != nil {
-		auditCtx := ctx
-		if timeout := time.Duration(s.cfg.Audit.ShutdownTimeoutSec) * time.Second; timeout > 0 {
+		seconds += s.cfg.Audit.ShutdownTimeoutSec
+	}
+	if s.tileJobs != nil {
+		seconds += s.cfg.PersistentCache.Jobs.ShutdownTimeoutSec
+	}
+	if s.mosaicCatalog != nil {
+		seconds += s.cfg.MosaicCatalog.ShutdownTimeoutSec
+	}
+	if s.cache != nil {
+		seconds += s.cfg.Cache.FillTimeoutSec
+	}
+	return httpDrainTimeout + time.Duration(seconds)*time.Second
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.logger.Info("http server shutting down")
+	if s.stopRecovery != nil {
+		s.stopRecovery()
+	}
+	drain, cancel := context.WithTimeout(ctx, httpDrainTimeout)
+	err := s.http.Shutdown(drain)
+	cancel()
+	if err != nil {
+		err = errors.Join(err, s.http.Close())
+	}
+	if s.recoveryDone != nil {
+		select {
+		case <-s.recoveryDone:
+		case <-ctx.Done():
+			err = errors.Join(err, ctx.Err())
+		}
+	}
+	record := func(name string, e error) {
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("close %s: %w", name, e))
+		}
+	}
+	stop := func(name string, seconds int, closeFn func(context.Context) error) {
+		child := ctx
+		if seconds > 0 {
 			var cancel context.CancelFunc
-			auditCtx, cancel = context.WithTimeout(ctx, timeout)
+			child, cancel = context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 			defer cancel()
 		}
-		if closeErr := s.audit.Close(auditCtx); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close audit manager: %w", closeErr))
-		}
+		record(name, closeFn(child))
+	}
+	if s.importer != nil {
+		stop("importer", s.cfg.Importer.ShutdownTimeoutSec, s.importer.Close)
 	}
 	if s.lifecycle != nil {
 		s.lifecycle.Close()
 	}
 	if s.stac != nil {
-		_ = s.stac.Close()
+		record("STAC", s.stac.Close())
 	}
 	if s.tileJobs != nil {
-		jobsCtx := ctx
-		if timeout := time.Duration(s.cfg.PersistentCache.Jobs.ShutdownTimeoutSec) * time.Second; timeout > 0 {
-			var cancel context.CancelFunc
-			jobsCtx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
-		_ = s.tileJobs.Close(jobsCtx)
+		stop("tile jobs", s.cfg.PersistentCache.Jobs.ShutdownTimeoutSec, s.tileJobs.Close)
+	}
+	if s.cache != nil {
+		record("cache fills", s.cache.Drain(ctx))
+	}
+	if s.workspaceRouter != nil {
+		s.workspaceRouter.Close()
 	}
 	if s.mosaicCatalog != nil {
-		jobsCtx := ctx
-		if timeout := time.Duration(s.cfg.MosaicCatalog.ShutdownTimeoutSec) * time.Second; timeout > 0 {
-			var cancel context.CancelFunc
-			jobsCtx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
-		_ = s.mosaicCatalog.Close(jobsCtx)
+		stop("mosaic catalog", s.cfg.MosaicCatalog.ShutdownTimeoutSec, s.mosaicCatalog.Close)
 		rastermosaic.SetCatalog(nil)
 	}
 	if s.registry != nil {
-		s.registry.Close()
+		record("registry", s.registry.Close())
 	}
 	if s.cache != nil {
 		s.cache.Close()
 	}
 	if s.tileCache != nil {
-		_ = s.tileCache.Close()
+		record("tile cache", s.tileCache.Close())
 	}
-	if s.workspaceRouter != nil {
-		s.workspaceRouter.Close()
+	if s.audit != nil {
+		stop("audit manager", s.cfg.Audit.ShutdownTimeoutSec, s.audit.Close)
 	}
 	return err
 }

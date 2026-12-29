@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tobilg/neoserver/internal/cache"
 )
 
 // Middleware creates HTTP middleware that loads the workspace from the URL parameter
@@ -22,9 +23,8 @@ func Middleware(registry *Registry) func(http.Handler) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			defer release()
-
-			ctx := WithWorkspace(r.Context(), ws)
+			ctx, done := cache.WithFillLease(WithWorkspace(r.Context(), ws), release)
+			defer done()
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

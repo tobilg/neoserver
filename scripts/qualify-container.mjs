@@ -388,6 +388,7 @@ try {
     "NEOSRV_STORE_KEY=abc123",
     image,
     "init",
+    "--devel",
   );
   token = initialized.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+/)?.[0];
   assert(token);

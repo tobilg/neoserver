@@ -51,6 +51,7 @@ func getSchemas() openapi3.Schemas {
 			"type":            {Value: openapi3.NewStringSchema().WithEnum("postgis", "duckdb", "geoparquet", "vectorfile", "rasterfile", "raster_mosaic")},
 			"connection_info": {Ref: "#/components/schemas/ConnectionInfo"},
 			"cache_settings":  serviceCacheSettingsSchema,
+			"available":       {Value: &openapi3.Schema{Type: &openapi3.Types{"boolean"}, ReadOnly: true, Description: "An enabled runtime data source is loaded. Use test-connection for a live probe."}},
 			"enabled":         {Value: openapi3.NewBoolSchema()},
 			"created_at":      {Value: openapi3.NewStringSchema().WithFormat("date-time")},
 			"updated_at":      {Value: openapi3.NewStringSchema().WithFormat("date-time")},
