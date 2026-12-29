@@ -315,7 +315,6 @@ try {
     "NEOSRV_STORE_KEY=abc123",
     reference,
     "init",
-    "--devel",
   );
   token = init.split(/\r?\n/).find((line) => line.startsWith("eyJ"));
   assert.ok(token);
