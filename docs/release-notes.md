@@ -1,6 +1,6 @@
 # Release notes
 
-## 0.4.0 — unreleased
+## 0.4.0 — 29 December 2026
 
 This release improves recovery from unavailable data sources, limits memory and
 connection use, and fixes publication conflicts and stale feature counts.
