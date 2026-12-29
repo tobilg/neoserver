@@ -63,17 +63,11 @@ RUN /app/neoserver install-extensions > /tmp/installed-extensions.json
 USER root
 RUN python3 /build/runtime-closure.py
 
-FROM ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78 AS runtime
-
-ARG VERSION=0.4.0
-ARG COMMIT=unknown
-LABEL org.opencontainers.image.version=$VERSION \
-      org.opencontainers.image.revision=$COMMIT \
-      org.opencontainers.image.source="https://github.com/tobilg/neoserver" \
-      org.opencontainers.image.licenses="MIT"
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime-base
 
 RUN --mount=type=bind,from=closure,source=/closure/packages.txt,target=/tmp/packages.txt \
     apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive xargs apt-get install -y --no-install-recommends < /tmp/packages.txt \
     && find /usr/share/proj -type f \( -iname '*.tif' -o -iname '*.gsb' -o -iname '*.gtx' -o -iname '*.byn' -o -iname '*.lla' -o -iname '*.gvb' -o -iname '*.ct2' \) -delete \
     && rm -rf /var/lib/apt/lists/* \
@@ -81,6 +75,17 @@ RUN --mount=type=bind,from=closure,source=/closure/packages.txt,target=/tmp/pack
     && useradd -u 65532 -g 65532 -m -d /home/nonroot -s /bin/false nonroot \
     && mkdir -p /data \
     && chown 65532:65532 /data
+
+# Keep the updated Ubuntu filesystem and dpkg inventory without shipping
+# superseded package files in a lower layer.
+FROM scratch AS runtime
+COPY --from=runtime-base / /
+ARG VERSION=0.4.0
+ARG COMMIT=unknown
+LABEL org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.revision=$COMMIT \
+      org.opencontainers.image.source="https://github.com/tobilg/neoserver" \
+      org.opencontainers.image.licenses="MIT"
 
 COPY --from=closure /closure/rootfs/ /
 COPY third_party/duckdb /usr/share/doc/neoserver/duckdb

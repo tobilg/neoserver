@@ -47,8 +47,10 @@ Check these settings and publications before restarting:
 - STAC uploads have separate idle and total deadlines of 60 and 900 seconds
   by default. The recovery drill now covers staged STAC imports and assets.
 - The console account menu includes the displayed user name in its accessible
-  name. Native builds now require Go 1.26.12 or newer and locate GDAL through
-  `pkg-config`.
+  name.
+- The runtime image applies available Ubuntu package updates at build time.
+  This release also updates kin-openapi, chi and klauspost/compress. Native
+  builds require Go 1.26.12 or newer and locate GDAL through `pkg-config`.
 
 See [configuration](configuration.md) and [deployment](deployment.md) for
 limit settings, shutdown timing and backup instructions.
