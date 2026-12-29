@@ -60,8 +60,11 @@ test.describe("accessibility", () => {
     expect(response.status()).toBe(201);
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoConsole(page, `/workspaces/${workspace}/styles`);
-    await page.getByLabel("Style", { exact: true }).click();
+    const stylePicker = page.getByLabel("Style", { exact: true });
+    await stylePicker.click();
     await page.getByRole("option", { name, exact: true }).click();
+    // The picker restores focus asynchronously, even when the style is already loaded.
+    await expect(stylePicker).toBeFocused();
     await expect(page.getByRole("textbox", { name: "SLD XML" })).toContainText(
       "PointSymbolizer",
     );
