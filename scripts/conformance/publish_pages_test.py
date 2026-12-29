@@ -132,11 +132,14 @@ class PublicationTests(unittest.TestCase):
         (self.history / ".git").write_text("worktree marker")
         self.state = {"schema_version": 1, "since": "2026-09-01T00:00:00Z", "releases": {}}
         self.runs = [run_record()]
+        self.published = {}
         self.rendered = []
 
     def api(self, path, paginated=False):
         if path.startswith("actions/runs/"):
             return copy.deepcopy(self.runs[0])
+        if path.startswith("releases/tags/"):
+            return {"published_at": self.published[path.removeprefix("releases/tags/")]}
         if "workflows/release.yml" in path:
             return [{"workflow_runs": [r for r in self.runs if r["path"] == pages.RELEASE]}]
         if "workflows/conformance.yml" in path:
@@ -188,10 +191,26 @@ class PublicationTests(unittest.TestCase):
 
     def test_release_started_before_enablement_is_retained_if_it_finishes_after(self):
         self.state["since"] = "2026-09-19T09:00:00Z"
+        self.published["v0.1.1"] = "2026-09-19T10:59:00Z"
         self.runs += [run_record(id=125, path=pages.RELEASE, head_branch="v0.1.1",
                                  created_at="2026-09-19T08:00:00Z", updated_at="2026-09-19T11:00:00Z")]
         self.assertTrue(self.publish())
         self.assertTrue((self.history / "releases/v0.1.1/index.html").exists())
+
+    def test_metadata_update_does_not_backfill_a_release_published_before_enablement(self):
+        self.state["since"] = "2026-09-19T09:00:00Z"
+        self.published["v0.1.0"] = "2026-09-19T08:45:00Z"
+        self.runs += [run_record(id=124, path=pages.RELEASE, head_branch="v0.1.0",
+                                 created_at="2026-09-19T08:00:00Z", updated_at="2026-12-26T11:00:00Z")]
+        self.assertTrue(self.publish())
+        self.assertEqual(self.rendered, [123])
+
+    def test_explicit_historical_release_backfill_is_still_supported(self):
+        self.state["since"] = "2026-09-20T09:00:00Z"
+        self.runs = [run_record(path=pages.RELEASE, head_branch="v0.1.0",
+                                updated_at="2026-12-26T11:00:00Z")]
+        self.assertTrue(self.publish())
+        self.assertEqual(self.rendered, [123])
 
     def test_first_publication_uses_workflow_enablement_time(self):
         with patch.object(pages, "api", return_value={"created_at": "2026-09-01T00:00:00Z"}):

@@ -215,19 +215,27 @@ def publish(args):
         print("Source run is not eligible for public publishing")
         return False
     state = load_state(history)
+    since = timestamp(state["since"])
     candidates = {source_run["id"]: source_run}
     # Concurrency may coalesce pending events. Every surviving invocation scans
     # for unarchived release completions since reporting was enabled.
     for page in api("actions/workflows/release.yml/runs?status=success&per_page=100", True):
         for run in page["workflow_runs"]:
-            if timestamp(run.get("updated_at", run["created_at"])) < timestamp(state["since"]):
+            if run["id"] in candidates or not eligible(run) or run["head_branch"] in state["releases"]:
                 continue
-            if eligible(run) and run["head_branch"] not in state["releases"]:
-                candidates[run["id"]] = run
+            if timestamp(run["created_at"]) < since:
+                # GitHub can update a run long after publication. Only backfill
+                # a run crossing the cutoff if its release actually did too.
+                if timestamp(run.get("updated_at", run["created_at"])) < since:
+                    continue
+                release = api("releases/tags/" + run["head_branch"])
+                if timestamp(release["published_at"]) < since:
+                    continue
+            candidates[run["id"]] = run
     # Likewise pick up the newest main completion if its event was coalesced.
     for page in api("actions/workflows/conformance.yml/runs?branch=main&status=completed&per_page=100", True):
         for run in page["workflow_runs"]:
-            if timestamp(run.get("updated_at", run["created_at"])) >= timestamp(state["since"]) and eligible(run) == "latest":
+            if timestamp(run.get("updated_at", run["created_at"])) >= since and eligible(run) == "latest":
                 candidates[run["id"]] = run
     compare = lambda base, head: api(f"compare/{base}...{head}")["status"]
     # Stage all modifications outside the branch. A validation failure leaves
