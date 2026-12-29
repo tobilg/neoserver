@@ -2,14 +2,14 @@
   "run": {
     "schema_version": 1,
     "repository": "tobilg/neoserver",
-    "run_id": "52553841493",
+    "run_id": "52560085684",
     "run_attempt": 1,
-    "run_number": 126,
-    "commit": "4f88b314e85dae5fc12250a1c47db95b6d7d9c18",
+    "run_number": 128,
+    "commit": "9a3046cb48779e35b157f9e62bc2c4bf7cec361c",
     "ref": "refs/heads/main",
     "event": "push",
-    "url": "https://github.com/tobilg/neoserver/actions/runs/52553841493",
-    "created_at": "2026-12-29T15:35:00Z",
+    "url": "https://github.com/tobilg/neoserver/actions/runs/52560085684",
+    "created_at": "2026-12-29T16:08:12Z",
     "selected_suites": [
       "ogcapi-features10",
       "ogcapi-tiles10",
@@ -32,5 +32,5 @@
     }
   },
   "status": "Passed with skips",
-  "date": "2026-12-29T15:46:41Z"
+  "date": "2026-12-29T16:19:03Z"
 }
