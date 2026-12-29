@@ -278,5 +278,13 @@ for (const theme of ["light", "dark"] as const)
       .getByRole("button", { name: "Toggle Sidebar", exact: true })
       .first()
       .click();
+    // Measure the collapsed sidebar after its group labels finish fading out.
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+    await sidebar.evaluate(async (element) => {
+      await Promise.allSettled(
+        element.getAnimations({ subtree: true }).map((a) => a.finished),
+      );
+    });
     await scan();
   });
