@@ -48,8 +48,9 @@ func getSchemas() openapi3.Schemas {
 			"id":              {Value: openapi3.NewStringSchema()},
 			"workspace_id":    {Value: openapi3.NewStringSchema()},
 			"name":            {Value: openapi3.NewStringSchema()},
-			"type":            {Value: openapi3.NewStringSchema().WithEnum("postgis", "duckdb", "geoparquet", "vectorfile", "rasterfile", "raster_mosaic")},
+			"type":            {Value: openapi3.NewStringSchema().WithEnum("postgis", "duckdb", "geoparquet", "vectorfile", "rasterfile", "raster_mosaic", "pmtiles", "mbtiles")},
 			"connection_info": {Ref: "#/components/schemas/ConnectionInfo"},
+			"tile_archive":    schemaRef("TileArchive"),
 			"cache_settings":  serviceCacheSettingsSchema,
 			"available":       {Value: &openapi3.Schema{Type: &openapi3.Types{"boolean"}, ReadOnly: true, Description: "An enabled runtime data source is loaded. Use test-connection for a live probe."}},
 			"enabled":         {Value: openapi3.NewBoolSchema()},
@@ -552,7 +553,7 @@ func getSchemas() openapi3.Schemas {
 	deletionRefs := &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"array"}, Items: &openapi3.SchemaRef{Ref: "#/components/schemas/DeletionRef"}}}
 	deletionPlanSchema := &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"object"}, Properties: openapi3.Schemas{
 		"scope": {Value: openapi3.NewStringSchema().WithEnum("workspace", "service")}, "workspace_id": {Value: openapi3.NewStringSchema()},
-		"blockers": deletionRefs, "target": deletionRefSchema, "services": deletionRefs, "layers": deletionRefs, "coverages": deletionRefs,
+		"blockers": deletionRefs, "target": deletionRefSchema, "services": deletionRefs, "layers": deletionRefs, "tile_archives": deletionRefs, "coverages": deletionRefs,
 		"layer_groups": deletionRefs, "styles": deletionRefs, "style_assets": deletionRefs, "api_keys": deletionRefs,
 		"stored_queries": deletionRefs, "claim_mappings": deletionRefs, "policies": deletionRefs, "auxiliary": deletionAuxiliarySchema,
 	}, Required: []string{"scope", "workspace_id", "target"}}}
@@ -637,5 +638,6 @@ func getSchemas() openapi3.Schemas {
 	for name, schema := range getConsoleSchemas() {
 		schemas[name] = schema
 	}
+	archiveSchemas(schemas)
 	return schemas
 }

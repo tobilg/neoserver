@@ -556,10 +556,11 @@ type CreateServiceInput struct {
 
 // UpdateServiceInput contains the fields for updating a service.
 type UpdateServiceInput struct {
-	Name           *string               `json:"name,omitempty"`
-	ConnectionInfo *json.RawMessage      `json:"connection_info,omitempty"`
-	CacheSettings  *ServiceCacheSettings `json:"cache_settings,omitempty"`
-	Enabled        *bool                 `json:"enabled,omitempty"`
+	ArchiveMetadata *ArchiveMetadata      `json:"-"`
+	Name            *string               `json:"name,omitempty"`
+	ConnectionInfo  *json.RawMessage      `json:"connection_info,omitempty"`
+	CacheSettings   *ServiceCacheSettings `json:"cache_settings,omitempty"`
+	Enabled         *bool                 `json:"enabled,omitempty"`
 }
 
 // CreateLayerInput contains the fields for creating a new layer.

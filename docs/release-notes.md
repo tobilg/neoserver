@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.5.0 — 1 January 2027
+
+Publish existing [PMTiles and MBTiles archives](tile-archives.md) through
+OGC API – Tiles, TileJSON and WMTS. Both formats support local files. PMTiles
+also supports range reads from allowlisted HTTPS and S3-compatible storage.
+The admin console can inspect, publish, preview and refresh archives.
+
+### Upgrading from 0.4.0
+
+Take an [offline backup](deployment.md#upgrades) and retain the store key
+before upgrading. Startup migrates the catalog from schema 27 to 28 to store
+tile archive publications. To roll back, restore the pre-upgrade catalog
+with the matching binary and key.
+
 ## 0.4.0 — 29 December 2026
 
 This release improves recovery from unavailable data sources, limits memory and

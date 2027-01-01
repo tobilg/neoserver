@@ -10,6 +10,8 @@ Tiles.Enabled must be true globally and OGC Tiles must be enabled in the workspa
 
 Feature collections retain both vector and rendered map tiles. Published coverages and persisted layer groups are added as rendered map tiles (`dataType: map`) and do not advertise vector tiles. Their supplemental map TileJSON documents contain no `vector_layers`.
 
+[MBTiles and PMTiles](tile-archives.md) collections expose their native map or vector tiles and TileJSON. Empty in-range locations return HTTP 204.
+
 ## Enable globally
 
 ~~~toml

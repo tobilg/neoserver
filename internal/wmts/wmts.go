@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/tiles"
 	"github.com/tobilg/neoserver/internal/wms"
@@ -112,6 +113,11 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request) {
 	base := h.baseURL(r, ws.Name)
 	capabilities := capabilitiesFor(ws)
 	resources := ws.VisibleResources(workspaceRole(r, ws.ID))
+	for _, res := range ws.VisibleArchives(workspaceRole(r, ws.ID)) {
+		if _, ok := tiles.ArchiveProfile(ws, res, h.cfg.Tiles, true); ok {
+			resources = append(resources, res)
+		}
+	}
 	var document bytes.Buffer
 	document.WriteString(xml.Header)
 	document.WriteString(`<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/wmts/1.0 http://schemas.opengis.net/wmts/1.0/wmtsGetCapabilities_response.xsd" version="1.0.0" updateSequence="`)
@@ -252,8 +258,21 @@ func (h *handler) getTile(w http.ResponseWriter, r *http.Request, request tileRe
 		Format: request.Format, Style: request.Style, UseCache: ws.Settings.OGCTilesAPI.Settings.CacheEnabled,
 		Time: request.Time, Elevation: request.Elevation,
 	})
+	if resource.Archive != nil && errors.Is(err, tilearchive.ErrEmpty) {
+		result, err = tiles.EmptyArchiveTile(request.Format)
+		if err == nil {
+			for _, limit := range []int{h.cfg.Tiles.MaxTileBytes, ws.Settings.OGCTilesAPI.Settings.MaxTileBytes} {
+				if limit > 0 && len(result.Data) > limit {
+					err = tilearchive.ErrLimit
+				}
+			}
+		}
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
+		if resource.Archive != nil {
+			status = http.StatusServiceUnavailable
+		}
 		if errors.Is(err, tiles.ErrRenderQueueFull) {
 			status = http.StatusServiceUnavailable
 		}
@@ -300,7 +319,7 @@ func (h *handler) getFeatureInfo(w http.ResponseWriter, r *http.Request, request
 	if !h.resolveDimensions(w, resource, &request.tileRequest) {
 		return
 	}
-	if !ws.Settings.WMTS.FeatureInfoEnabled {
+	if resource.Archive != nil || !ws.Settings.WMTS.FeatureInfoEnabled {
 		h.exception(w, http.StatusBadRequest, "OperationNotSupported", "request", "GetFeatureInfo is disabled")
 		return
 	}
@@ -374,10 +393,29 @@ func (h *handler) validateTileRequest(w http.ResponseWriter, r *http.Request, re
 		h.exception(w, http.StatusBadRequest, "TileOutOfRange", "TileCol", "tile column is outside the configured matrix")
 		return nil, nil, "", false
 	}
-	resource := ws.GetResource(request.Layer)
+	resource := ws.TileResource(request.Layer)
 	if resource == nil || !resourceVisible(ws, resource, workspaceRole(r, ws.ID)) {
 		h.exception(w, http.StatusBadRequest, "InvalidParameterValue", "layer", "layer is not available")
 		return nil, nil, "", false
+	}
+	if resource.Archive != nil {
+		m, visible := tiles.ArchiveProfile(ws, resource, h.cfg.Tiles, true)
+		if !visible {
+			h.exception(w, 400, "InvalidParameterValue", "layer", "layer is not available")
+			return nil, nil, "", false
+		}
+		if request.MatrixSet != m.Matrix || request.Matrix < m.MinZoom || request.Matrix > m.MaxZoom {
+			h.exception(w, 400, "TileOutOfRange", "TileMatrix", "outside archive matrix limits")
+			return nil, nil, "", false
+		}
+		if request.Time != "" || request.Elevation != "" || normalizedQuery(r.URL.Query()).Get("DATETIME") != "" {
+			h.exception(w, 400, "InvalidParameterValue", "dimension", "archive dimensions are unsupported")
+			return nil, nil, "", false
+		}
+		if resource.Service.ArchiveSource == nil {
+			h.exception(w, 503, "NoApplicableCode", "", "archive unavailable")
+			return nil, nil, "", false
+		}
 	}
 	if ws.Settings.WMTS.TileMatrixLimitsEnabled {
 		if limits, ok := resourceMatrixLimits(resource, request.MatrixSet, *matrix); ok {
@@ -474,6 +512,9 @@ func workspaceRole(r *http.Request, workspaceID string) string {
 }
 
 func resourceVisible(ws *workspace.Workspace, resource *workspace.PublishedResource, role string) bool {
+	if resource.Archive != nil {
+		return resource.ArchiveVisible(role)
+	}
 	if resource.Layer != nil {
 		return resource.Layer.VisibleToRole(role)
 	}
@@ -647,6 +688,12 @@ func writeThemes(document *bytes.Buffer, resources []*workspace.PublishedResourc
 
 func writeLayer(document *bytes.Buffer, base string, ws *workspace.Workspace, resource *workspace.PublishedResource, capabilities effectiveCapabilities, minZoom, maxZoom int) {
 	identifier, title, description := resource.PublicID(), resource.PublicID(), ""
+	if a := resource.Archive; a != nil {
+		title, description = firstNonEmpty(a.Title, a.PublicID), a.Description
+		capabilities.TileMatrixSets = []string{a.Metadata.Matrix}
+		capabilities.FeatureInfo = false
+		minZoom, maxZoom = max(minZoom, a.Metadata.MinZoom), min(maxZoom, a.Metadata.MaxZoom)
+	}
 	styles := []string{}
 	defaultStyle := "default"
 	if resource.Layer != nil {
@@ -678,7 +725,9 @@ func writeLayer(document *bytes.Buffer, base string, ws *workspace.Workspace, re
 	document.WriteString(`</ows:Identifier><Style isDefault="true"><ows:Identifier>`)
 	xmlText(document, defaultStyle)
 	document.WriteString(`</ows:Identifier>`)
-	writeLegendURL(document, base, resource, defaultStyle)
+	if resource.Archive == nil {
+		writeLegendURL(document, base, resource, defaultStyle)
+	}
 	document.WriteString(`</Style>`)
 	for _, style := range styles {
 		if style == defaultStyle {
@@ -709,8 +758,8 @@ func writeLayer(document *bytes.Buffer, base string, ws *workspace.Workspace, re
 		document.WriteString(`<TileMatrixSetLink><TileMatrixSet>`)
 		xmlText(document, matrixSet)
 		document.WriteString(`</TileMatrixSet>`)
-		if ws.Settings.WMTS.TileMatrixLimitsEnabled {
-			writeMatrixLimits(document, resource, matrixSet, minZoom, maxZoom)
+		if resource.Archive != nil || ws.Settings.WMTS.TileMatrixLimitsEnabled {
+			writeLimits(document, resource, matrixSet, minZoom, maxZoom, ws.Settings.WMTS.TileMatrixLimitsEnabled)
 		}
 		document.WriteString(`</TileMatrixSetLink>`)
 	}
@@ -722,7 +771,12 @@ func writeLayer(document *bytes.Buffer, base string, ws *workspace.Workspace, re
 		document.WriteString(`<ResourceURL format="`)
 		xmlAttr(document, format)
 		document.WriteString(`" resourceType="tile" template="`)
-		xmlAttr(document, base+"/1.0.0/{Layer}/{Style}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}."+extension)
+		// Some WMTS clients (including GDAL) send {Layer} literally.
+		layerPath := "{Layer}"
+		if resource.Archive != nil {
+			layerPath = url.PathEscape(identifier)
+		}
+		xmlAttr(document, base+"/1.0.0/"+layerPath+"/{Style}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}."+extension)
 		document.WriteString(`"/>`)
 	}
 	if capabilities.FeatureInfo {

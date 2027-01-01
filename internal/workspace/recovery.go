@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/store"
 )
 
@@ -21,7 +20,7 @@ func (r *Registry) ServiceAvailable(workspaceID, serviceID string) bool {
 		return false
 	}
 	svc := ws.Services[serviceID]
-	return svc != nil && svc.Enabled && svc.DataSource != nil && !r.quiescedServices[serviceID]
+	return svc != nil && svc.Enabled && svc.backend() != nil && !r.quiescedServices[serviceID]
 }
 
 // RecoverUnavailable retries startup failures sequentially. Once all sources
@@ -36,7 +35,7 @@ func (r *Registry) RecoverUnavailable(ctx context.Context, interval time.Duratio
 		r.mu.RLock()
 		for _, ws := range r.workspaces {
 			for _, svc := range ws.Services {
-				if svc.Enabled && svc.DataSource == nil && !r.quiescedServices[svc.ID] {
+				if svc.Enabled && svc.backend() == nil && !r.quiescedServices[svc.ID] {
 					pending = append(pending, target{ws.ID, svc.ID})
 				}
 			}
@@ -72,7 +71,7 @@ func (r *Registry) reopen(ctx context.Context, workspaceID, id string) {
 		return
 	}
 	svc := ws.Services[id]
-	if svc == nil || !svc.Enabled || svc.DataSource != nil {
+	if svc == nil || !svc.Enabled || svc.backend() != nil {
 		r.mu.RUnlock()
 		return
 	}
@@ -85,19 +84,23 @@ func (r *Registry) reopen(ctx context.Context, workspaceID, id string) {
 	if err != nil {
 		return
 	}
-	candidate.DataSource = ds
+	candidate.install(ds)
 	original := cloneMetadata(candidate.Layers)
 	quarantineInvalidSQLViews(ctx, candidate)
 	r.mu.Lock()
 	// Deletion, quiescing, and layer edits can proceed during preparation.
-	if ctx.Err() != nil || r.workspacesByID[workspaceID] != ws || ws.Services[id] != svc || r.quiescedServices[id] || svc.DataSource != nil || !svc.Enabled || !reflect.DeepEqual(original, svc.Layers) {
+	if ctx.Err() != nil || r.workspacesByID[workspaceID] != ws || ws.Services[id] != svc || r.quiescedServices[id] || svc.backend() != nil || !svc.Enabled || !reflect.DeepEqual(original, svc.Layers) {
 		r.mu.Unlock()
 		_ = ds.Close()
 		return
 	}
 	svc.Layers = candidate.Layers
-	svc.DataSource = ds
-	svc.CoverageSource, _ = ds.(datasource.CoverageDataSource)
+	if err := r.reconcileArchive(ctx, svc, ds); err != nil {
+		r.mu.Unlock()
+		ds.Close()
+		return
+	}
+	svc.install(ds)
 	ws.TileRevision++
 	r.mu.Unlock()
 	r.invalidateWorkspaceCache(workspaceID)

@@ -477,6 +477,7 @@ func (c *Coordinator) clearRuntime(plan store.DeletionPlan) {
 
 func deletionResourceIDs(plan store.DeletionPlan) []string {
 	refs := append(append(append([]store.DeletionRef{}, plan.Layers...), plan.Coverages...), plan.LayerGroups...)
+	refs = append(refs, plan.TileArchives...)
 	result := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		result = append(result, ref.ID)
@@ -486,6 +487,7 @@ func deletionResourceIDs(plan store.DeletionPlan) []string {
 
 func deletionResourceNames(plan store.DeletionPlan) []string {
 	refs := append(append(append([]store.DeletionRef{}, plan.Layers...), plan.Coverages...), plan.LayerGroups...)
+	refs = append(refs, plan.TileArchives...)
 	result := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		result = append(result, ref.Name)

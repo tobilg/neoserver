@@ -86,7 +86,9 @@ export function WorkspaceOverview() {
   const summary = query.data;
   const { config } = useAuth();
   const publications =
-    (summary?.counts?.layers ?? 0) + (summary?.counts?.coverages ?? 0);
+    (summary?.counts?.layers ?? 0) +
+    (summary?.counts?.coverages ?? 0) +
+    (summary?.counts?.tile_archives ?? 0);
   return (
     <Page
       title={ws}

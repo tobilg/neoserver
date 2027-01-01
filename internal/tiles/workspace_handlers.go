@@ -334,6 +334,11 @@ func (h *workspaceHandler) collections(w http.ResponseWriter, r *http.Request) {
 		cols = append(cols, Collection{ID: coverage.PublicID, Title: coverage.Title, Description: coverage.Description, Links: links})
 	}
 
+	for _, res := range ws.VisibleArchives(workspaceRole(r, ws.ID)) {
+		if _, ok := ArchiveProfile(ws, res, h.cfg.Tiles, false); ok {
+			cols = append(cols, archiveCollection(base, res.Archive))
+		}
+	}
 	resp := CollectionsResponse{
 		Collections: cols,
 		Links: []Link{
@@ -352,6 +357,9 @@ func (h *workspaceHandler) collection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
+		return
+	}
+	if h.serveArchive(w, r, ws, "collection") {
 		return
 	}
 
@@ -396,6 +404,10 @@ func (h *workspaceHandler) collectionTilesets(w http.ResponseWriter, r *http.Req
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
 		return
 	}
+	if h.serveArchive(w, r, ws, "vector") {
+		return
+	}
+
 	if !ws.Settings.OGCTilesAPI.Settings.VectorTiles.Enabled {
 		writeErr(w, http.StatusForbidden, "ServiceDisabled", "Vector tiles are not enabled")
 		return
@@ -452,6 +464,10 @@ func (h *workspaceHandler) collectionTileset(w http.ResponseWriter, r *http.Requ
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
 		return
 	}
+	if h.serveArchive(w, r, ws, "vector") {
+		return
+	}
+
 	if !ws.Settings.OGCTilesAPI.Settings.VectorTiles.Enabled {
 		writeErr(w, http.StatusForbidden, "ServiceDisabled", "Vector tiles are not enabled")
 		return
@@ -497,6 +513,9 @@ func (h *workspaceHandler) getVectorTile(w http.ResponseWriter, r *http.Request)
 	}
 
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
+		return
+	}
+	if h.serveArchive(w, r, ws, "vector") {
 		return
 	}
 
@@ -573,6 +592,10 @@ func (h *workspaceHandler) collectionMapTilesets(w http.ResponseWriter, r *http.
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
 		return
 	}
+	if h.serveArchive(w, r, ws, "map") {
+		return
+	}
+
 	if !ws.Settings.OGCTilesAPI.Settings.MapTiles.Enabled {
 		writeErr(w, http.StatusForbidden, "ServiceDisabled", "Map tiles are not enabled")
 		return
@@ -629,6 +652,10 @@ func (h *workspaceHandler) collectionMapTileset(w http.ResponseWriter, r *http.R
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
 		return
 	}
+	if h.serveArchive(w, r, ws, "map") {
+		return
+	}
+
 	if !ws.Settings.OGCTilesAPI.Settings.MapTiles.Enabled {
 		writeErr(w, http.StatusForbidden, "ServiceDisabled", "Map tiles are not enabled")
 		return
@@ -678,6 +705,9 @@ func (h *workspaceHandler) getMapTile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
+		return
+	}
+	if h.serveArchive(w, r, ws, "map") {
 		return
 	}
 
@@ -870,6 +900,10 @@ func (h *workspaceHandler) tileJSON(w http.ResponseWriter, r *http.Request) {
 	if h.requireAuth(w, r, ws, ws.Settings.OGCTilesAPI.Public) {
 		return
 	}
+	if h.serveArchive(w, r, ws, "tilejson") {
+		return
+	}
+
 	collectionID := pathParam(r, "collectionId")
 	resource := ws.GetResource(collectionID)
 	if resource == nil || !resourceVisible(ws, resource, workspaceRole(r, ws.ID)) {

@@ -27,6 +27,9 @@ func capabilitiesFor(ws *workspace.Workspace) effectiveCapabilities {
 }
 
 func tileFormatsForResource(ws *workspace.Workspace, resource *workspace.PublishedResource) []string {
+	if resource.Archive != nil {
+		return []string{resource.Archive.Metadata.Format}
+	}
 	formats := make([]string, 0, 4)
 	settings := ws.Settings.OGCTilesAPI.Settings
 	if settings.MapTiles.Enabled {
@@ -39,6 +42,13 @@ func tileFormatsForResource(ws *workspace.Workspace, resource *workspace.Publish
 }
 
 func tileRequestType(ws *workspace.Workspace, resource *workspace.PublishedResource, format string) (string, bool) {
+	if resource.Archive != nil {
+		kind := "map"
+		if format == tiles.MediaTypeMVT {
+			kind = "vector"
+		}
+		return kind, format == resource.Archive.Metadata.Format
+	}
 	if format == tiles.MediaTypeMVT {
 		return "vector", ws.Settings.WMTS.VectorTilesEnabled &&
 			resource.Kind == workspace.ResourceFeature &&

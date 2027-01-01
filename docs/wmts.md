@@ -8,6 +8,8 @@ WMTS is exposed at:
 
 `WMTS.Enabled` must be true globally and WMTS must be enabled for the workspace. WMTS is additive: it does not replace or remove OGC API - Tiles, raster map tiles, MVT, or TileJSON.
 
+[Tile archives](tile-archives.md) advertise their native format, default style and available WebMercatorQuad zoom levels. KVP and REST GetTile share the same archive reader.
+
 ## Enable the service
 
 ~~~toml

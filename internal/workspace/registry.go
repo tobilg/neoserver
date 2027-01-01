@@ -10,7 +10,9 @@ import (
 	"sync"
 
 	"github.com/tobilg/neoserver/internal/cache"
+	"github.com/tobilg/neoserver/internal/conf"
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
 	"github.com/tobilg/neoserver/internal/sld"
 	"github.com/tobilg/neoserver/internal/store"
 )
@@ -56,13 +58,21 @@ type Registry struct {
 	cache                 *cache.Manager
 	mu                    registryMutex
 	sourcesMu             sync.Mutex
-	sources               map[datasource.DataSource]*sourceReference
+	archives              *tilearchive.Factory
+	sources               map[datasource.Backend]*sourceReference
 	serviceUpdates        sync.Map        // service ID -> *sync.Mutex; preparation never holds the registry lock
 	quiescedServices      map[string]bool // guarded by mu; late refreshes cannot resurrect deleted services
 }
 
 // PrepareSource applies the same server-wide limits to management probes and published services.
-func (r *Registry) PrepareSource(ctx context.Context, svc *store.Service) (datasource.DataSource, error) {
+func (r *Registry) PrepareSource(ctx context.Context, svc *store.Service) (datasource.Backend, error) {
+	if svc.Type.IsTileArchive() {
+		reader, err := r.archives.Open(ctx, svc)
+		if err != nil {
+			return nil, err
+		}
+		return reader, nil
+	}
 	factory := DataSourceFactory(datasource.CreateFromService)
 	if r != nil && r.dataSourceFactory != nil {
 		factory = r.dataSourceFactory
@@ -77,6 +87,7 @@ func NewRegistry(s store.Store, factory DataSourceFactory) *Registry {
 		workspaces:        make(map[string]*Workspace),
 		workspacesByID:    make(map[string]*Workspace),
 		dataSourceFactory: factory,
+		archives:          tilearchive.NewFactory(conf.Config{}),
 		logger:            slog.Default(),
 	}
 }
@@ -123,7 +134,7 @@ func (r *Registry) Load(ctx context.Context) (loadErr error) {
 	defer r.mu.Unlock()
 
 	// Include the partially loaded workspace in cleanup on any catalog error.
-	var opened []datasource.DataSource
+	var opened []datasource.Backend
 	defer func() {
 		if loadErr != nil {
 			for _, ds := range opened {
@@ -137,8 +148,8 @@ func (r *Registry) Load(ctx context.Context) (loadErr error) {
 	// Clear existing workspaces
 	for _, ws := range r.workspaces {
 		for _, svc := range ws.Services {
-			if svc.DataSource != nil {
-				r.retireSource(svc.DataSource)
+			if svc.backend() != nil {
+				r.retireSource(svc.backend())
 			}
 		}
 	}
@@ -322,9 +333,31 @@ func (r *Registry) Load(ctx context.Context) (loadErr error) {
 				}
 			}
 
+			if svc.Type.IsTileArchive() {
+				archives, ok := r.store.(store.ArchiveStore)
+				if !ok {
+					return errors.New("archive persistence unavailable")
+				}
+				a, err := archives.GetTileArchive(ctx, ws.ID, svc.ID)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return err
+				}
+				if a != nil {
+					if err = claim(a.PublicID); err != nil {
+						return err
+					}
+					svc.Archive = a
+				}
+			}
 			// Initialize data source if service is enabled
 			if svc.Enabled && r.dataSourceFactory != nil {
 				ds, err := r.PrepareSource(ctx, svcData)
+				if err == nil {
+					err = r.reconcileArchive(ctx, svc, ds)
+					if err != nil {
+						ds.Close()
+					}
+				}
 				if err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -332,10 +365,7 @@ func (r *Registry) Load(ctx context.Context) (loadErr error) {
 					r.logger.Warn("data source unavailable at startup", "workspace", ws.ID, "service", svc.ID, "type", svc.Type, "error_type", fmt.Sprintf("%T", err))
 				} else {
 					opened = append(opened, ds)
-					svc.DataSource = ds
-					if coverageSource, ok := ds.(datasource.CoverageDataSource); ok {
-						svc.CoverageSource = coverageSource
-					}
+					svc.install(ds)
 					quarantineInvalidSQLViews(ctx, svc)
 				}
 			}
@@ -501,8 +531,8 @@ func (r *Registry) DeleteWorkspace(ctx context.Context, id string) error {
 
 	// Close all data sources
 	for _, svc := range ws.Services {
-		if svc.DataSource != nil {
-			r.retireSource(svc.DataSource)
+		if svc.backend() != nil {
+			r.retireSource(svc.backend())
 		}
 	}
 
@@ -514,6 +544,11 @@ func (r *Registry) DeleteWorkspace(ctx context.Context, id string) error {
 
 // CreateService creates a new service in a workspace.
 func (r *Registry) CreateService(ctx context.Context, input store.CreateServiceInput) (*Service, error) {
+	if input.Type.IsTileArchive() {
+		if _, err := tilearchive.Location(&store.Service{Type: input.Type, ConnectionInfo: input.ConnectionInfo, CacheSettings: input.CacheSettings}); err != nil {
+			return nil, &DataSourceError{Err: err}
+		}
+	}
 	// Create in store
 	svcData, err := r.store.CreateService(ctx, input)
 	if err != nil {
@@ -537,10 +572,7 @@ func (r *Registry) CreateService(ctx context.Context, input store.CreateServiceI
 		if err != nil {
 			return nil, errors.Join(&DataSourceError{Err: err}, r.store.DeleteService(context.WithoutCancel(ctx), svcData.ID))
 		} else {
-			svc.DataSource = ds
-			if coverageSource, ok := ds.(datasource.CoverageDataSource); ok {
-				svc.CoverageSource = coverageSource
-			}
+			svc.install(ds)
 		}
 	}
 
@@ -553,7 +585,7 @@ func (r *Registry) CreateService(ctx context.Context, input store.CreateServiceI
 	result := snapshotService(svc)
 	r.mu.Unlock()
 	if !ok {
-		r.retireSource(svc.DataSource)
+		r.retireSource(svc.backend())
 		return nil, ErrWorkspaceNotFound
 	}
 
@@ -596,6 +628,11 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	if input.CacheSettings != nil {
 		candidate.CacheSettings = cloneMetadata(input.CacheSettings)
 	}
+	if candidate.Type.IsTileArchive() {
+		if _, err := tilearchive.Location(candidate); err != nil {
+			return nil, &DataSourceError{Err: err}
+		}
+	}
 	// Re-read the active state after acquiring the service's update lock.
 	ws, ok = r.GetByID(workspaceID)
 	if !ok {
@@ -605,8 +642,8 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	if service == nil {
 		return nil, ErrServiceNotFound
 	}
-	replace := candidate.Enabled && (service.DataSource == nil || !service.Enabled || !reflect.DeepEqual(current.ConnectionInfo, candidate.ConnectionInfo))
-	var prepared datasource.DataSource
+	replace := candidate.Enabled && (service.backend() == nil || !service.Enabled || !reflect.DeepEqual(current.ConnectionInfo, candidate.ConnectionInfo))
+	var prepared datasource.Backend
 	if replace && r.dataSourceFactory != nil {
 		prepared, err = r.PrepareSource(ctx, candidate)
 		if err != nil {
@@ -629,6 +666,13 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	if svc == nil {
 		return nil, ErrServiceNotFound
 	}
+	if reader, ok := prepared.(*tilearchive.Reader); ok && svc.Archive != nil {
+		metadata := reader.Metadata()
+		if metadata.Format != svc.Archive.Metadata.Format {
+			return nil, ErrArchiveIncompatible
+		}
+		input.ArchiveMetadata = &metadata
+	}
 	saved, err := r.store.UpdateService(ctx, current.ID, input)
 	if err != nil {
 		return nil, err
@@ -636,9 +680,12 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	svc.Name, svc.ConnectionInfo, svc.Enabled = saved.Name, cloneMetadata(saved.ConnectionInfo), saved.Enabled
 	svc.CacheSettings = cloneMetadata(saved.CacheSettings)
 	if replace || !saved.Enabled {
-		old := svc.DataSource
-		svc.DataSource = prepared
-		svc.CoverageSource, _ = prepared.(datasource.CoverageDataSource)
+		old := svc.backend()
+		svc.install(prepared)
+		if input.ArchiveMetadata != nil && svc.Archive != nil {
+			svc.Archive.Metadata = *input.ArchiveMetadata
+			svc.Archive.Generation++
+		}
 		installed = true
 		r.retireSource(old)
 	}
@@ -678,8 +725,12 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 	if stored.WorkspaceID != workspaceID {
 		return ErrServiceNotFound
 	}
+	// Archive replacement has its own generation and compatibility checks.
+	if stored.Type.IsTileArchive() {
+		return ErrArchiveIncompatible
+	}
 	enabled = stored.Enabled
-	var newSource datasource.DataSource
+	var newSource datasource.Backend
 	if enabled && r.dataSourceFactory != nil {
 		newSource, err = r.PrepareSource(ctx, stored)
 		if err != nil {
@@ -695,7 +746,8 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 			return listErr
 		}
 		service = &Service{ID: stored.ID, Name: stored.Name, Type: stored.Type, ConnectionInfo: stored.ConnectionInfo,
-			CacheSettings: stored.CacheSettings, Enabled: stored.Enabled, Layers: make(map[string]*Layer), Coverages: make(map[string]*Coverage), DataSource: newSource}
+			CacheSettings: stored.CacheSettings, Enabled: stored.Enabled, Layers: make(map[string]*Layer), Coverages: make(map[string]*Coverage)}
+		service.install(newSource)
 		for _, item := range layers {
 			runtime := runtimeFeatureLayer(item)
 			service.Layers[runtime.PublicID] = runtime
@@ -713,7 +765,6 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 			}
 		}
 		if newSource != nil {
-			service.CoverageSource, _ = newSource.(datasource.CoverageDataSource)
 			quarantineInvalidSQLViews(ctx, service)
 		}
 	}
@@ -737,9 +788,8 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 		r.invalidateWorkspaceCache(workspaceID)
 		return nil
 	}
-	oldSource := current.DataSource
-	current.DataSource = newSource
-	current.CoverageSource, _ = newSource.(datasource.CoverageDataSource)
+	oldSource := current.backend()
+	current.install(newSource)
 	ws.TileRevision++
 	r.mu.Unlock()
 	if oldSource != nil {
@@ -802,6 +852,10 @@ func (r *Registry) CreateLayer(ctx context.Context, workspaceID, serviceIdentifi
 	defer r.publicationMu.RUnlock()
 	r.mu.RLock()
 	if ws := r.workspacesByID[workspaceID]; ws != nil {
+		if svc := ws.GetService(input.ServiceID); svc != nil && svc.Type.IsTileArchive() {
+			r.mu.RUnlock()
+			return nil, ErrArchiveIncompatible
+		}
 		if ws.HasPublishedResourceID(input.PublicID) {
 			r.mu.RUnlock()
 			return nil, store.ErrDuplicateKey
@@ -1245,6 +1299,10 @@ func (r *Registry) CreateCoverage(ctx context.Context, workspaceID string, input
 	}
 	r.mu.RLock()
 	if ws := r.workspacesByID[workspaceID]; ws != nil {
+		if svc := ws.GetService(input.ServiceID); svc != nil && svc.Type.IsTileArchive() {
+			r.mu.RUnlock()
+			return nil, ErrArchiveIncompatible
+		}
 		if ws.HasPublishedResourceID(input.PublicID) {
 			r.mu.RUnlock()
 			return nil, store.ErrDuplicateKey
@@ -1394,8 +1452,8 @@ func (r *Registry) Remove(id string) {
 
 	// Close all data sources
 	for _, svc := range ws.Services {
-		if svc.DataSource != nil {
-			r.retireSource(svc.DataSource)
+		if svc.backend() != nil {
+			r.retireSource(svc.backend())
 		}
 	}
 
@@ -1434,8 +1492,8 @@ func (r *Registry) Close() error {
 
 	for _, ws := range r.workspaces {
 		for _, svc := range ws.Services {
-			if svc.DataSource != nil {
-				r.retireSource(svc.DataSource)
+			if svc.backend() != nil {
+				r.retireSource(svc.backend())
 			}
 		}
 	}

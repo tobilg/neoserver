@@ -2,6 +2,8 @@
 
 neoserver loads defaults, an optional TOML file, environment overrides, and command-line mode flags.
 
+See [TileArchives settings](tile-archives.md#server-settings-and-remote-objects) for reader limits, directory caching, HTTPS allowlists and S3 connection options.
+
 ## Configuration sources
 
 Without --config, the server searches for neoserver.toml in:

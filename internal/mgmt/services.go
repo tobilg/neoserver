@@ -75,6 +75,7 @@ func (h *handler) resolveServiceID(ctx context.Context, workspaceID, identifier 
 
 // ServiceResponse is the API response for a service.
 type ServiceResponse struct {
+	TileArchive       *store.TileArchive          `json:"tile_archive,omitempty"`
 	Available         bool                        `json:"available"`
 	ID                string                      `json:"id"`
 	WorkspaceID       string                      `json:"workspace_id"`
@@ -141,8 +142,21 @@ func (h *handler) listServices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result []ServiceResponse
+	var snapshot *workspace.Workspace
 	for _, svc := range services {
+		var publication *store.TileArchive
+		if svc.Type.IsTileArchive() {
+			if snapshot == nil {
+				snapshot, _ = h.registry.GetByID(workspaceID)
+			}
+			if snapshot != nil {
+				if current := snapshot.GetService(svc.ID); current != nil {
+					publication = current.Archive
+				}
+			}
+		}
 		result = append(result, ServiceResponse{
+			TileArchive:   publication,
 			ID:            svc.ID,
 			WorkspaceID:   svc.WorkspaceID,
 			Name:          svc.Name,
@@ -270,7 +284,16 @@ func (h *handler) getService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	connectionInfo, configuredSecrets := sanitizeConnectionInfo(svc.ConnectionInfo)
+	var publication *store.TileArchive
+	if svc.Type.IsTileArchive() {
+		if snapshot, ok := h.registry.GetByID(workspaceID); ok {
+			if current := snapshot.GetService(svc.ID); current != nil {
+				publication = current.Archive
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, ServiceResponse{
+		TileArchive:       publication,
 		ID:                svc.ID,
 		WorkspaceID:       svc.WorkspaceID,
 		Name:              svc.Name,
@@ -356,12 +379,17 @@ func (h *handler) updateService(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Bad Request", detail)
 			return
 		}
+		if errors.Is(err, workspace.ErrArchiveIncompatible) {
+			writeError(w, 409, "Conflict", "unpublish before changing native format")
+			return
+		}
 		h.logger.Error("failed to update service", "service", serviceID, "error", err)
 		writeError(w, http.StatusInternalServerError, "Internal Error", "failed to update service")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, ServiceResponse{
+		TileArchive:   svc.Archive,
 		ID:            svc.ID,
 		WorkspaceID:   workspaceID,
 		Name:          svc.Name,
@@ -485,6 +513,9 @@ func (h *handler) discoverLayers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.rejectArchiveService(w, workspaceID, serviceID) {
+		return
+	}
 	// Use registry to discover layers
 	discovered, err := h.registry.DiscoverLayers(ctx, workspaceID, serviceID)
 	if err != nil {

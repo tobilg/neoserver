@@ -6,12 +6,13 @@ import (
 )
 
 type WorkspaceCounts struct {
-	Services  int64 `json:"services"`
-	Layers    int64 `json:"layers"`
-	Coverages int64 `json:"coverages"`
-	Styles    int64 `json:"styles"`
-	APIKeys   int64 `json:"api_keys"`
-	Imports   int64 `json:"imports"`
+	Services     int64 `json:"services"`
+	Layers       int64 `json:"layers"`
+	TileArchives int64 `json:"tile_archives"`
+	Coverages    int64 `json:"coverages"`
+	Styles       int64 `json:"styles"`
+	APIKeys      int64 `json:"api_keys"`
+	Imports      int64 `json:"imports"`
 }
 
 type WorkspaceCountStore interface {
@@ -22,6 +23,7 @@ func (s *DuckDBStore) ListWorkspaceCounts(ctx context.Context) (map[string]Works
 	rows, err := s.read.QueryContext(ctx, `SELECT w.id,
 		(SELECT count(*) FROM services s WHERE s.workspace_id=w.id),
 		(SELECT count(*) FROM layers l JOIN services s ON s.id=l.service_id WHERE s.workspace_id=w.id),
+		(SELECT count(*) FROM tile_archives t WHERE t.workspace_id=w.id),
 		(SELECT count(*) FROM coverages c WHERE c.workspace_id=w.id),
 		(SELECT count(*) FROM styles st WHERE st.workspace_id=w.id),
 		(SELECT count(*) FROM api_keys a WHERE a.workspace_id=w.id),
@@ -35,7 +37,7 @@ func (s *DuckDBStore) ListWorkspaceCounts(ctx context.Context) (map[string]Works
 	for rows.Next() {
 		var id string
 		var counts WorkspaceCounts
-		if err = rows.Scan(&id, &counts.Services, &counts.Layers, &counts.Coverages, &counts.Styles, &counts.APIKeys, &counts.Imports); err != nil {
+		if err = rows.Scan(&id, &counts.Services, &counts.Layers, &counts.TileArchives, &counts.Coverages, &counts.Styles, &counts.APIKeys, &counts.Imports); err != nil {
 			return nil, err
 		}
 		result[id] = counts

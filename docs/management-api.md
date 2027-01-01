@@ -2,6 +2,8 @@
 
 The management REST API configures neoserver at runtime. Its base path is /api/v1 and all administrative requests require an authenticated identity with sufficient role permissions.
 
+For PMTiles and MBTiles stores use POST `discover-tiles`, GET/POST/PUT/DELETE `tile-archive` and POST `tile-archive/refresh` under the service. See the [publication example](tile-archives.md#publish-through-the-management-api).
+
 ## Live reference
 
 - OpenAPI JSON: /api/v1/api

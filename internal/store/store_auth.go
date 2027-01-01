@@ -151,7 +151,7 @@ func roleDependencies(ctx context.Context, db roleQuerier, id string) (map[strin
 		{"claim_mappings", "SELECT count(*) FROM claim_role_mappings WHERE role_id=?", id},
 		{"sessions", "SELECT count(*) FROM browser_sessions WHERE revoked_at IS NULL AND expires_at > (current_timestamp AT TIME ZONE 'UTC') AND idle_expires_at > (current_timestamp AT TIME ZONE 'UTC') AND EXISTS (SELECT 1 FROM json_each(roles_json) WHERE json_extract_string(value, '$') = ?)", id},
 	}
-	for _, table := range []string{"layers", "coverages", "layer_groups"} {
+	for _, table := range []string{"layers", "coverages", "layer_groups", "tile_archives"} {
 		checks = append(checks, struct {
 			name, query string
 			arg         any

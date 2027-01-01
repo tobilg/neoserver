@@ -8,6 +8,8 @@ const capabilities: Record<
   duckdb: { features: true, sql: true, coverages: false },
   geoparquet: { features: true, sql: false, coverages: false },
   vectorfile: { features: true, sql: false, coverages: false },
+  pmtiles: { features: false, sql: false, coverages: false },
+  mbtiles: { features: false, sql: false, coverages: false },
   rasterfile: { features: false, sql: false, coverages: true },
   raster_mosaic: { features: false, sql: false, coverages: true },
 };

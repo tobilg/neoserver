@@ -98,6 +98,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { ResourcePage } from "@/features/shared/ResourcePage";
 import { LayerDiscoveryDialog } from "./LayerDiscoveryDialog";
 
+import { TileArchiveDialog } from "./TileArchiveDialog";
 import { StoreCreateDialog } from "./StoreCreateDialog";
 import {
   MosaicManagerDialog,
@@ -144,7 +145,7 @@ export function StoresPage() {
   return (
     <ResourcePage
       title="Stores"
-      description="Connect PostGIS, DuckDB, GeoParquet, vector, raster, or mosaic data sources."
+      description="Connect PostGIS, DuckDB, GeoParquet, vector, raster, mosaic, or tile archive data sources."
       rows={(services.data?.services ?? []).filter(
         (store) => !storeFilter || store.id === storeFilter,
       )}
@@ -249,6 +250,18 @@ function StoreActions({
   });
   return (
     <div className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+      {(type === "pmtiles" || type === "mbtiles") && (
+        <TileArchiveDialog
+          key={workspace + ":" + id}
+          workspace={workspace}
+          service={{
+            ...service,
+            tile_archive: row.tile_archive as Service["tile_archive"],
+          }}
+          refresh={refresh}
+          onDirty={onDirty}
+        />
+      )}
       {capabilities.features && (
         <LayerDiscoveryDialog
           key={`${workspace}:${id}`}

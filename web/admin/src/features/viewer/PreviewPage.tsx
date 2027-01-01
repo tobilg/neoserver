@@ -29,6 +29,7 @@ import {
   legendTargets,
   resolveSource,
   type PreviewGrouping,
+  type PreviewKind,
   sampleBounds,
   sourcesFor,
   type PreviewSource,
@@ -38,7 +39,8 @@ import { Input } from "@/components/ui/input";
 
 interface Collection {
   id: string;
-  kind?: "feature" | "coverage" | "group";
+  kind?: PreviewKind;
+  archiveLayers?: string[];
   title?: string;
   /** Name of the store the publication reads from; layer groups have none. */
   store?: string;
@@ -87,6 +89,9 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
   const [layerQuery, setLayerQuery] = useState("");
   const [groupBy, setGroupBy] = useState<PreviewGrouping>("store");
   const [errors, setErrors] = useState<string[]>([]);
+  const [archiveLayers, setArchiveLayers] = useState<Map<string, string>>(
+    () => new Map(),
+  );
   const [samples, setSamples] = useState<Record<string, number>>({});
   const [sampleExtents, setSampleExtents] = useState<Record<string, MapBounds>>(
     {},
@@ -159,6 +164,26 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
                 },
               }
             : existing?.extent,
+      });
+    }
+    for (const service of catalog.services) {
+      const a = service.tile_archive;
+      if (!a) continue;
+      merged.set(a.public_id, {
+        id: a.public_id,
+        title: a.title,
+        kind: "archive",
+        store: service.name,
+        managePath: "stores",
+        updatedAt: service.updated_at,
+        unavailable:
+          !service.enabled || !a.enabled
+            ? "The store or publication is disabled."
+            : service.available === false
+              ? "The archive is unavailable."
+              : undefined,
+        extent: { spatial: { bbox: [a.metadata.bounds] } },
+        archiveLayers: a.metadata.vector_layers?.map((l) => l.id),
       });
     }
     return Array.from(merged.values());
@@ -530,7 +555,8 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
         try {
           if (
             entry.source !== "wms" &&
-            resourceKinds.get(entry.id) !== "feature"
+            resourceKinds.get(entry.id) !== "feature" &&
+            resourceKinds.get(entry.id) !== "archive"
           )
             throw new Error(
               "Coverages and groups require WMS preview; choose WMS or enable it in Service settings.",
@@ -561,6 +587,7 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
             });
             layers.push(id);
           } else {
+            let selectedLayer = entry.id;
             if (entry.source === "geojson") {
               const data = (await readJSON(
                 root +
@@ -596,28 +623,66 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
                   encodeURIComponent(entry.id) +
                   "/tilejson.json",
                 abort.signal,
-              )) as { vector_layers?: { id: string }[] };
+              )) as {
+                vector_layers?: { id: string }[];
+                tiles?: string[];
+                minzoom?: number;
+                maxzoom?: number;
+              };
               if (abort.signal.aborted) break;
-              if (
-                !metadata.vector_layers?.some((layer) => layer.id === entry.id)
-              ) {
-                throw new Error(
-                  `Vector tile metadata is missing the published layer “${entry.id}”.`,
-                );
+              if (resourceKinds.get(entry.id) === "archive") {
+                const tiles = metadata.tiles;
+                if (!tiles?.length) throw new Error("Missing archive tile URL");
+                const options = {
+                  tiles,
+                  minzoom: metadata.minzoom,
+                  maxzoom: metadata.maxzoom,
+                };
+                if (!metadata.vector_layers?.length) {
+                  target.addSource(id, {
+                    type: "raster",
+                    tileSize: 256,
+                    ...options,
+                  });
+                  sources.push(id);
+                  target.addLayer({
+                    id,
+                    source: id,
+                    type: "raster",
+                    paint: { "raster-opacity": entry.opacity },
+                  });
+                  layers.push(id);
+                  continue;
+                }
+                const preferred = archiveLayers.get(entry.id);
+                selectedLayer =
+                  metadata.vector_layers.find((l) => l.id === preferred)?.id ??
+                  metadata.vector_layers[0].id;
+                target.addSource(id, { type: "vector", ...options });
+              } else {
+                if (
+                  !metadata.vector_layers?.some(
+                    (layer) => layer.id === entry.id,
+                  )
+                ) {
+                  throw new Error(
+                    `Vector tile metadata is missing the published layer “${entry.id}”.`,
+                  );
+                }
+                target.addSource(id, {
+                  type: "vector",
+                  tiles: [
+                    root +
+                      "/ogc-tiles/collections/" +
+                      encodeURIComponent(entry.id) +
+                      "/tiles/WebMercatorQuad/{z}/{y}/{x}",
+                  ],
+                });
               }
-              target.addSource(id, {
-                type: "vector",
-                tiles: [
-                  root +
-                    "/ogc-tiles/collections/" +
-                    encodeURIComponent(entry.id) +
-                    "/tiles/WebMercatorQuad/{z}/{y}/{x}",
-                ],
-              });
             }
             sources.push(id);
             const sourceLayer =
-              entry.source === "tiles" ? { "source-layer": entry.id } : {};
+              entry.source === "tiles" ? { "source-layer": selectedLayer } : {};
             target.addLayer({
               id: id + "-fill",
               source: id,
@@ -685,6 +750,7 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
     basemap,
     config?.basemap_url,
     availabilityKey,
+    archiveLayers,
     resourceKinds,
     unavailable,
     catalog.isLoading,
@@ -731,8 +797,7 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
             disabled={
               !entry &&
               (Boolean(resource.unavailable) ||
-                (!active.wms &&
-                  (!feature || (!active.geojson && !active.tiles))))
+                !sourcesFor(kind).some((source) => active[source]))
             }
             onCheckedChange={(checked) => {
               select(
@@ -769,16 +834,32 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
             </Link>
           </p>
         )}
-        {!resource.unavailable && !feature && !active.wms && (
+        {!resource.unavailable &&
+          !feature &&
+          kind !== "archive" &&
+          !active.wms && (
+            <p className="text-sm text-muted-foreground">
+              Enable WMS in{" "}
+              <Link
+                to={`/workspaces/${encodeURIComponent(workspace)}/settings`}
+                className="underline"
+              >
+                Service settings
+              </Link>{" "}
+              to preview this {resource.kind}.
+            </p>
+          )}
+        {kind === "archive" && !active.tiles && (
           <p className="text-sm text-muted-foreground">
-            Enable WMS in{" "}
+            Enable OGC API Tiles to preview this archive. WMTS clients can use
+            the{" "}
             <Link
-              to={`/workspaces/${encodeURIComponent(workspace)}/settings`}
               className="underline"
+              to={`/workspaces/${encodeURIComponent(workspace)}/endpoints`}
             >
-              Service settings
+              WMTS endpoint
             </Link>{" "}
-            to preview this {resource.kind}.
+            when enabled.
           </p>
         )}
         {entry && !resource.unavailable && (
@@ -806,25 +887,57 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
                   : " Pan or zoom to locate this publication."}
               </p>
             )}
-            <label className="block text-sm">
-              Source
-              <NativeSelect
-                aria-label={"Source for " + resource.id}
-                className="mt-1 w-full"
-                value={entry.source}
-                onChange={(e) => change({ source: e.target.value as Source })}
-              >
-                {sourcesFor(kind).map((source) => (
-                  <option
-                    key={source}
-                    value={source}
-                    disabled={!active[source]}
+            {kind === "archive" ? (
+              resource.archiveLayers?.length ? (
+                <label className="block text-sm">
+                  Source layer
+                  <NativeSelect
+                    className="mt-1 w-full"
+                    aria-label={"Source layer for " + resource.id}
+                    value={
+                      archiveLayers.get(resource.id) ??
+                      resource.archiveLayers[0]
+                    }
+                    onChange={(event) =>
+                      setArchiveLayers(
+                        new Map(archiveLayers).set(
+                          resource.id,
+                          event.target.value,
+                        ),
+                      )
+                    }
                   >
-                    {sourceLabels[source]}
-                  </option>
-                ))}
-              </NativeSelect>
-            </label>
+                    {resource.archiveLayers.map((layer) => (
+                      <option key={layer} value={layer}>
+                        {layer}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </label>
+              ) : (
+                <p className="text-sm">Raster tiles</p>
+              )
+            ) : (
+              <label className="block text-sm">
+                Source
+                <NativeSelect
+                  aria-label={"Source for " + resource.id}
+                  className="mt-1 w-full"
+                  value={entry.source}
+                  onChange={(e) => change({ source: e.target.value as Source })}
+                >
+                  {sourcesFor(kind).map((source) => (
+                    <option
+                      key={source}
+                      value={source}
+                      disabled={!active[source]}
+                    >
+                      {sourceLabels[source]}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             <label className="block text-sm">
               Opacity
               <input

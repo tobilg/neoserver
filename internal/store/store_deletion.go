@@ -72,6 +72,7 @@ type DeletionPlan struct {
 
 	Services      []DeletionRef     `json:"services,omitempty"`
 	Layers        []DeletionRef     `json:"layers,omitempty"`
+	TileArchives  []DeletionRef     `json:"tile_archives,omitempty"`
 	Coverages     []DeletionRef     `json:"coverages,omitempty"`
 	LayerGroups   []DeletionRef     `json:"layer_groups,omitempty"`
 	Styles        []DeletionRef     `json:"styles,omitempty"`
@@ -84,14 +85,14 @@ type DeletionPlan struct {
 }
 
 func (p DeletionPlan) HasDependencies() bool {
-	return len(p.Blockers)+len(p.Services)+len(p.Layers)+len(p.Coverages)+len(p.LayerGroups)+len(p.Styles)+
+	return len(p.Blockers)+len(p.Services)+len(p.Layers)+len(p.Coverages)+len(p.TileArchives)+len(p.LayerGroups)+len(p.Styles)+
 		len(p.StyleAssets)+len(p.APIKeys)+len(p.StoredQueries)+len(p.ClaimMappings)+len(p.Policies) > 0 ||
 		p.Auxiliary.STACCollections > 0 || p.Auxiliary.STACItems > 0 || p.Auxiliary.TileEntries > 0 || p.Auxiliary.TileJobs > 0 || p.Auxiliary.MosaicGranules > 0 ||
 		p.Auxiliary.MosaicJobs > 0 || p.Auxiliary.MosaicServices > 0 || p.Auxiliary.ManagedAssets > 0
 }
 
 func (p *DeletionPlan) sort() {
-	collections := [][]DeletionRef{p.Blockers, p.Services, p.Layers, p.Coverages, p.LayerGroups, p.Styles,
+	collections := [][]DeletionRef{p.Blockers, p.Services, p.Layers, p.Coverages, p.TileArchives, p.LayerGroups, p.Styles,
 		p.StyleAssets, p.APIKeys, p.StoredQueries, p.ClaimMappings, p.Policies}
 	for _, refs := range collections {
 		sort.Slice(refs, func(i, j int) bool {
@@ -140,6 +141,9 @@ func (s *DuckDBStore) PlanWorkspaceDeletion(ctx context.Context, workspaceID str
 	if plan.Layers, err = s.deletionRefs(ctx, `SELECT l.id,l.public_id FROM layers l JOIN services s ON s.id=l.service_id WHERE s.workspace_id=?`, "layer", "owned by workspace service", workspaceID); err != nil {
 		return nil, err
 	}
+	if plan.TileArchives, err = s.deletionRefs(ctx, `SELECT id,public_id FROM tile_archives WHERE workspace_id=?`, "tile_archive", "owned by workspace", workspaceID); err != nil {
+		return nil, err
+	}
 	if plan.Coverages, err = s.deletionRefs(ctx, `SELECT id,public_id FROM coverages WHERE workspace_id=?`, "coverage", "owned by workspace", workspaceID); err != nil {
 		return nil, err
 	}
@@ -179,6 +183,9 @@ func (s *DuckDBStore) PlanServiceDeletion(ctx context.Context, workspaceID, serv
 	plan := &DeletionPlan{Scope: DeletionScopeService, WorkspaceID: workspaceID,
 		Target: DeletionRef{ID: service.ID, Name: service.Name, Kind: string(DeletionScopeService)}}
 	if plan.Layers, err = s.deletionRefs(ctx, `SELECT id,public_id FROM layers WHERE service_id=?`, "layer", "owned by service", serviceID); err != nil {
+		return nil, err
+	}
+	if plan.TileArchives, err = s.deletionRefs(ctx, `SELECT id,public_id FROM tile_archives WHERE service_id=?`, "tile_archive", "owned by service", serviceID); err != nil {
 		return nil, err
 	}
 	if plan.Coverages, err = s.deletionRefs(ctx, `SELECT id,public_id FROM coverages WHERE service_id=?`, "coverage", "owned by service", serviceID); err != nil {
@@ -230,6 +237,9 @@ func (s *DuckDBStore) PlanServiceDeletion(ctx context.Context, workspaceID, serv
 		}
 	}
 
+	for _, ref := range plan.TileArchives {
+		targetNames[ref.Name] = true
+	}
 	policies, err := s.deletionRefs(ctx, `SELECT CAST(id AS VARCHAR),ptype || ':' || coalesce(v0,'') || ':' || coalesce(v2,'') FROM casbin_rules WHERE v1=?`, "rbac_policy", "workspace policy", workspaceID)
 	if err != nil {
 		return nil, err
@@ -465,6 +475,7 @@ func deleteWorkspaceCatalog(ctx context.Context, tx *sql.Tx, workspaceID string)
 	statements := []string{
 		`DELETE FROM casbin_rules WHERE v1=?`,
 		`DELETE FROM layers WHERE service_id IN (SELECT id FROM services WHERE workspace_id=?)`,
+		`DELETE FROM tile_archives WHERE workspace_id=?`,
 		`DELETE FROM coverages WHERE workspace_id=? OR service_id IN (SELECT id FROM services WHERE workspace_id=?)`,
 		`DELETE FROM services WHERE workspace_id=?`,
 		`DELETE FROM layer_groups WHERE workspace_id=?`,
@@ -490,7 +501,7 @@ func deleteWorkspaceCatalog(ctx context.Context, tx *sql.Tx, workspaceID string)
 
 func deleteServiceCatalog(ctx context.Context, tx *sql.Tx, op *DeletionOperation) error {
 	resourceNames := make([]string, 0, len(op.Plan.Layers)+len(op.Plan.Coverages)+len(op.Plan.LayerGroups))
-	for _, ref := range append(append(append([]DeletionRef{}, op.Plan.Layers...), op.Plan.Coverages...), op.Plan.LayerGroups...) {
+	for _, ref := range append(append(append(append([]DeletionRef{}, op.Plan.Layers...), op.Plan.Coverages...), op.Plan.LayerGroups...), op.Plan.TileArchives...) {
 		resourceNames = append(resourceNames, ref.Name)
 	}
 	if len(resourceNames) > 0 {
@@ -501,6 +512,9 @@ func deleteServiceCatalog(ctx context.Context, tx *sql.Tx, op *DeletionOperation
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM layers WHERE service_id=?`, op.TargetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tile_archives WHERE service_id=?`, op.TargetID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM coverages WHERE service_id=?`, op.TargetID); err != nil {

@@ -102,6 +102,84 @@
         },
         "type": "object"
       },
+      "ArchiveLayer": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maxzoom": {
+            "type": "integer"
+          },
+          "minzoom": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "ArchiveMetadata": {
+        "properties": {
+          "attribution": {
+            "type": "string"
+          },
+          "bounds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "format": {
+            "type": "string"
+          },
+          "maxzoom": {
+            "type": "integer"
+          },
+          "minzoom": {
+            "type": "integer"
+          },
+          "tile_matrix_set": {
+            "type": "string"
+          },
+          "vector_layers": {
+            "items": {
+              "$ref": "#/components/schemas/ArchiveLayer"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "tile_matrix_set",
+          "minzoom",
+          "maxzoom",
+          "bounds"
+        ],
+        "type": "object"
+      },
       "AuditEvent": {
         "properties": {
           "action": {
@@ -1918,6 +1996,12 @@
                 ],
                 "type": "object"
               },
+              "tile_archives": {
+                "items": {
+                  "$ref": "#/components/schemas/DeletionRef"
+                },
+                "type": "array"
+              },
               "workspace_id": {
                 "type": "string"
               }
@@ -2118,6 +2202,12 @@
                 ],
                 "type": "object"
               },
+              "tile_archives": {
+                "items": {
+                  "$ref": "#/components/schemas/DeletionRef"
+                },
+                "type": "array"
+              },
               "workspace_id": {
                 "type": "string"
               }
@@ -2297,6 +2387,12 @@
               "kind"
             ],
             "type": "object"
+          },
+          "tile_archives": {
+            "items": {
+              "$ref": "#/components/schemas/DeletionRef"
+            },
+            "type": "array"
           },
           "workspace_id": {
             "type": "string"
@@ -4473,6 +4569,9 @@
           "name": {
             "type": "string"
           },
+          "tile_archive": {
+            "$ref": "#/components/schemas/TileArchive"
+          },
           "type": {
             "enum": [
               "postgis",
@@ -4480,7 +4579,9 @@
               "geoparquet",
               "vectorfile",
               "rasterfile",
-              "raster_mosaic"
+              "raster_mosaic",
+              "pmtiles",
+              "mbtiles"
             ],
             "type": "string"
           },
@@ -4560,6 +4661,9 @@
           "name": {
             "type": "string"
           },
+          "tile_archive": {
+            "$ref": "#/components/schemas/TileArchive"
+          },
           "type": {
             "enum": [
               "postgis",
@@ -4567,7 +4671,9 @@
               "geoparquet",
               "vectorfile",
               "rasterfile",
-              "raster_mosaic"
+              "raster_mosaic",
+              "pmtiles",
+              "mbtiles"
             ],
             "type": "string"
           },
@@ -4823,6 +4929,91 @@
         },
         "required": [
           "body"
+        ],
+        "type": "object"
+      },
+      "TileArchive": {
+        "properties": {
+          "allowed_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ArchiveMetadata"
+          },
+          "public": {
+            "type": "boolean"
+          },
+          "public_id": {
+            "type": "string"
+          },
+          "service_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "service_id",
+          "workspace_id",
+          "metadata",
+          "generation",
+          "public_id",
+          "enabled",
+          "public",
+          "allowed_roles",
+          "title",
+          "description"
+        ],
+        "type": "object"
+      },
+      "TileArchiveInput": {
+        "properties": {
+          "allowed_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "public": {
+            "type": "boolean"
+          },
+          "public_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_id",
+          "public",
+          "allowed_roles"
         ],
         "type": "object"
       },
@@ -5799,6 +5990,10 @@
           "styles": {
             "format": "int64",
             "type": "integer"
+          },
+          "tile_archives": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -5839,6 +6034,10 @@
                 "type": "integer"
               },
               "styles": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "tile_archives": {
                 "format": "int64",
                 "type": "integer"
               }
@@ -5902,7 +6101,7 @@
   "info": {
     "description": "REST API for managing workspaces, services, layers, API keys, roles, and OIDC claim mappings.",
     "title": "neoserver Management API",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -12601,7 +12800,9 @@
                       "geoparquet",
                       "vectorfile",
                       "rasterfile",
-                      "raster_mosaic"
+                      "raster_mosaic",
+                      "pmtiles",
+                      "mbtiles"
                     ],
                     "type": "string"
                   }
@@ -14118,6 +14319,137 @@
         "summary": "Discover raster coverages",
         "tags": [
           "Coverages"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/services/{service}/discover-tiles": {
+      "post": {
+        "operationId": "discoverTiles",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveMetadata"
+                }
+              }
+            },
+            "description": "Inspect a PMTiles or MBTiles archive"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Inspect a PMTiles or MBTiles archive",
+        "tags": [
+          "Tile archives"
         ]
       }
     },
@@ -15841,6 +16173,670 @@
         "summary": "Test an existing service connection",
         "tags": [
           "Services"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/services/{service}/tile-archive": {
+      "delete": {
+        "operationId": "deleteTileArchive",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Unpublish without deleting the archive",
+        "tags": [
+          "Tile archives"
+        ]
+      },
+      "get": {
+        "operationId": "getTileArchive",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TileArchive"
+                }
+              }
+            },
+            "description": "Read tile publication"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Read tile publication",
+        "tags": [
+          "Tile archives"
+        ]
+      },
+      "post": {
+        "operationId": "createTileArchive",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileArchiveInput"
+              }
+            }
+          },
+          "description": "Publication and audience",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TileArchive"
+                }
+              }
+            },
+            "description": "Publish tile archive"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Publish tile archive",
+        "tags": [
+          "Tile archives"
+        ]
+      },
+      "put": {
+        "operationId": "updateTileArchive",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileArchiveInput"
+              }
+            }
+          },
+          "description": "Publication and audience",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TileArchive"
+                }
+              }
+            },
+            "description": "Replace tile publication settings"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Replace tile publication settings",
+        "tags": [
+          "Tile archives"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/services/{service}/tile-archive/refresh": {
+      "post": {
+        "operationId": "refreshTileArchive",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Service ID",
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TileArchive"
+                }
+              }
+            },
+            "description": "Reopen and validate tile archive"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid archive or input"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authentication required or credential rejected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Insufficient permission, disabled login, or invalid CSRF"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown service or publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured limit"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "HTTPS required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request rate exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archive unavailable"
+          }
+        },
+        "summary": "Reopen and validate tile archive",
+        "tags": [
+          "Tile archives"
         ]
       }
     },

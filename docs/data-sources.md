@@ -12,6 +12,8 @@ A workspace contains services, and each service describes one datasource connect
 | Vector file | Yes | Yes | Driver layers | Yes | No |
 | Raster file | Yes | Yes | GeoTIFF/COG, CF-NetCDF, and GRIB2 coverage arrays | No | No |
 | Raster mosaic | Yes | Via explicit remote granules | Managed GeoTIFF/COG mosaic with optional persistent harvest catalog | No | No |
+| [MBTiles](tile-archives.md) | Yes | No | Read-only vector or raster tiles | No | No |
+| [PMTiles](tile-archives.md) | Yes | HTTPS and S3 ranges | Read-only v3 vector or raster tiles | No | No |
 
 SQL-view layers are always read-only, including on PostGIS.
 

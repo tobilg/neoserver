@@ -2,7 +2,7 @@ import type { FeatureCollection, Geometry, Position } from "geojson";
 import type { MapBounds } from "./map-bounds";
 
 export type PreviewSource = "geojson" | "wms" | "tiles";
-export type PreviewKind = "feature" | "coverage" | "group";
+export type PreviewKind = "feature" | "coverage" | "group" | "archive";
 export interface PreviewAvailability {
   geojson: boolean;
   wms: boolean;
@@ -11,6 +11,7 @@ export interface PreviewAvailability {
 
 /** Sources a publication kind can render with. Only features have raw geometry. */
 export function sourcesFor(kind: PreviewKind): PreviewSource[] {
+  if (kind === "archive") return ["tiles"];
   return kind === "feature" ? ["geojson", "wms", "tiles"] : ["wms"];
 }
 
@@ -22,6 +23,7 @@ export function defaultSource(
   kind: PreviewKind,
   active: PreviewAvailability,
 ): PreviewSource {
+  if (kind === "archive") return "tiles";
   if (kind !== "feature") return "wms";
   if (active.wms) return "wms";
   if (active.geojson) return "geojson";
@@ -37,6 +39,7 @@ export function resolveSource(
   requested: string | undefined,
   kind: PreviewKind,
 ): PreviewSource {
+  if (kind === "archive") return "tiles";
   return sourcesFor(kind).includes(requested as PreviewSource)
     ? (requested as PreviewSource)
     : kind === "feature"
@@ -62,6 +65,7 @@ export function defaultPublication<T extends SelectableResource>(
   const renderable = resources.filter((resource) => {
     if (resource.unavailable) return false;
     const kind = resource.kind ?? "feature";
+    if (kind === "archive") return active.tiles;
     return kind === "feature"
       ? active.wms || active.geojson || active.tiles
       : active.wms;
@@ -176,6 +180,7 @@ export function graticule(bounds: MapBounds, zoom: number): FeatureCollection {
 const kindGroups: Array<[PreviewKind, string]> = [
   ["feature", "Layers"],
   ["coverage", "Coverages"],
+  ["archive", "Tile archives"],
   ["group", "Layer groups"],
 ];
 
