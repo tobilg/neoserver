@@ -71,6 +71,19 @@ RemoteCacheMaxAgeSec = 0
 # Maximum number of granules accepted by a managed raster_mosaic service
 MosaicMaxGranules = 100000
 
+# Read-only MBTiles and PMTiles. Remote PMTiles also require exact host or
+# bucket prefixes in Datasource.AllowedPaths. See docs/tile-archives.md.
+[TileArchives]
+MaxMetadataBytes = 2097152
+MaxDirectoryBytes = 4194304
+DirectoryCacheBytes = 33554432
+MaxOpenFiles = 128
+MaxConcurrentReads = 8
+ReadTimeoutMS = 10000
+S3Region = ""
+S3Endpoint = ""
+S3UsePathStyle = false
+
 # -----------------------------------------------------------------------------
 # Database Settings
 # -----------------------------------------------------------------------------

@@ -70,7 +70,9 @@ export function GettingStarted({
   }
   const root = `/workspaces/${encodeURIComponent(workspace)}`;
   const publications =
-    (summary.counts.layers ?? 0) + (summary.counts.coverages ?? 0);
+    (summary.counts.layers ?? 0) +
+    (summary.counts.coverages ?? 0) +
+    (summary.counts.tile_archives ?? 0);
   if (dismissed)
     return (
       <Button variant="outline" className="mb-4" onClick={() => dismiss(false)}>

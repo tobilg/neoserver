@@ -112,6 +112,7 @@ services:
     # process but never by a user-supplied indirect dataset.
     volumes:
       - console-state:/state
+      - ./testing/fixtures/tilearchives:/data/sources/archives:ro
       - ./testing/console/denied-fixture.geojson:/denied/source.geojson:ro
     ports:
       - "127.0.0.1:${CONSOLE_HTTP_PORT:-19100}:9000"

@@ -527,12 +527,26 @@ function StoreFields({
     <>
       <Field
         id="store-path"
-        label={type === "rasterfile" ? "Raster path or URL" : "Path or URL"}
+        label={
+          type === "mbtiles"
+            ? "Local MBTiles path"
+            : type === "pmtiles"
+              ? "PMTiles path, HTTPS or S3 URL"
+              : type === "rasterfile"
+                ? "Raster path or URL"
+                : "Path or URL"
+        }
         value={String(value.path ?? "")}
         onChange={(next) => setField("path", next)}
         error={error("path")}
         className="md:col-span-2"
       />
+      {(type === "pmtiles" || type === "mbtiles") && (
+        <p className="text-xs text-muted-foreground md:col-span-2">
+          Use an allowlisted archive with WebMercatorQuad tiles. After creating
+          the store, choose Publish tiles to review the source and set access.
+        </p>
+      )}
       {type === "duckdb" && (
         <>
           <Field

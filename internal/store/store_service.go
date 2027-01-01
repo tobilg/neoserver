@@ -166,6 +166,11 @@ func (s *DuckDBStore) UpdateService(ctx context.Context, id string, input Update
 	if rows == 0 {
 		return nil, ErrNotFound
 	}
+	if input.ArchiveMetadata != nil && svc.Type.IsTileArchive() {
+		if _, err := tx.ExecContext(ctx, "UPDATE tile_archives SET metadata=?,generation=generation+1,updated_at=current_timestamp WHERE service_id=?", nullableJSON(input.ArchiveMetadata), id); err != nil {
+			return nil, err
+		}
+	}
 	// A service update can redirect a publication to different source bytes.
 	// Bump the workspace render revision conservatively for every update so no
 	// persistent tile produced through the previous service state is reused.

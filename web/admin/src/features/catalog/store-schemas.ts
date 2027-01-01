@@ -13,6 +13,8 @@ export const STORE_TYPES = [
   "vectorfile",
   "rasterfile",
   "raster_mosaic",
+  "pmtiles",
+  "mbtiles",
 ] as const;
 
 export type StoreType = (typeof STORE_TYPES)[number];
@@ -24,6 +26,8 @@ export const STORE_LABELS: Record<StoreType, string> = {
   vectorfile: "Vector file",
   rasterfile: "Raster file",
   raster_mosaic: "Raster mosaic",
+  pmtiles: "PMTiles",
+  mbtiles: "MBTiles",
 };
 
 const srid = z
@@ -84,6 +88,22 @@ export const rasterMosaicConnection = z.object({
   granules: z.array(z.unknown()).optional(),
 });
 
+const pmtilesConnection = z
+  .object({
+    path: requiredPath.refine(
+      (path) => !path.includes("://") || /^(https|s3):\/\//.test(path),
+      "Use a local path, HTTPS or S3",
+    ),
+  })
+  .strict();
+const mbtilesConnection = z
+  .object({
+    path: requiredPath.refine(
+      (path) => !path.includes("://"),
+      "MBTiles requires a local file",
+    ),
+  })
+  .strict();
 export const CONNECTION_SCHEMAS = {
   postgis: postgisConnection,
   duckdb: duckdbConnection,
@@ -91,6 +111,8 @@ export const CONNECTION_SCHEMAS = {
   vectorfile: vectorfileConnection,
   rasterfile: rasterfileConnection,
   raster_mosaic: rasterMosaicConnection,
+  pmtiles: pmtilesConnection,
+  mbtiles: mbtilesConnection,
 } satisfies Record<StoreType, z.ZodType>;
 
 /**
@@ -98,6 +120,18 @@ export const CONNECTION_SCHEMAS = {
  * source type swaps in the right connection validation automatically.
  */
 export const storeFormSchema = z.discriminatedUnion("type", [
+  z.object({
+    name: z.string().min(1, "Store name is required"),
+    enabled: z.boolean(),
+    type: z.literal("pmtiles"),
+    connection_info: pmtilesConnection,
+  }),
+  z.object({
+    name: z.string().min(1, "Store name is required"),
+    enabled: z.boolean(),
+    type: z.literal("mbtiles"),
+    connection_info: mbtilesConnection,
+  }),
   z.object({
     name: z.string().min(1, "Store name is required"),
     enabled: z.boolean(),
@@ -168,6 +202,9 @@ export function connectionDefaults(type: StoreType): Record<string, unknown> {
         srid: 4326,
         open_options: {},
       };
+    case "pmtiles":
+    case "mbtiles":
+      return { path: "" };
     case "rasterfile":
       return { path: "", variables: [], open_options: {} };
     case "raster_mosaic":

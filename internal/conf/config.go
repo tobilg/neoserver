@@ -15,7 +15,15 @@ import (
 	"github.com/spf13/viper"
 )
 
+type TileArchives struct {
+	MaxMetadataBytes, MaxDirectoryBytes, DirectoryCacheBytes int
+	MaxOpenFiles, MaxConcurrentReads, ReadTimeoutMS          int
+	S3Region, S3Endpoint                                     string
+	S3UsePathStyle                                           bool
+}
+
 type Config struct {
+	TileArchives    TileArchives
 	Server          Server
 	Store           Store
 	Database        Database
@@ -668,6 +676,15 @@ func setDefaults() {
 	viper.SetDefault("Tiles.MaxZoom", 22)
 	viper.SetDefault("Tiles.MinZoom", 0)
 	viper.SetDefault("Tiles.TileSize", 4096)
+	viper.SetDefault("TileArchives.MaxMetadataBytes", 2<<20)
+	viper.SetDefault("TileArchives.MaxDirectoryBytes", 4<<20)
+	viper.SetDefault("TileArchives.DirectoryCacheBytes", 32<<20)
+	viper.SetDefault("TileArchives.MaxOpenFiles", 128)
+	viper.SetDefault("TileArchives.MaxConcurrentReads", 8)
+	viper.SetDefault("TileArchives.ReadTimeoutMS", 10000)
+	viper.SetDefault("TileArchives.S3Region", "")
+	viper.SetDefault("TileArchives.S3Endpoint", "")
+	viper.SetDefault("TileArchives.S3UsePathStyle", false)
 	viper.SetDefault("Tiles.MaxFeatures", 50000)
 	viper.SetDefault("Tiles.MaxVertices", 5000000)
 	viper.SetDefault("Tiles.MaxTileBytes", 10<<20)
@@ -897,6 +914,16 @@ func applyCacheProfile(cache *Cache) {
 }
 
 func validate(cfg Config) error {
+	a := cfg.TileArchives
+	if a.MaxMetadataBytes < 0 || a.MaxMetadataBytes > 64<<20 || a.MaxDirectoryBytes < 0 || a.MaxDirectoryBytes > 64<<20 || a.DirectoryCacheBytes < 0 || a.MaxConcurrentReads < 0 || a.MaxConcurrentReads > 1024 || a.MaxOpenFiles < 0 || a.MaxOpenFiles > 1<<20 || a.ReadTimeoutMS < 0 || a.ReadTimeoutMS > 300000 {
+		return errors.New("invalid TileArchives resource limits")
+	}
+	if a.S3Endpoint != "" {
+		u, err := url.Parse(a.S3Endpoint)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("invalid TileArchives.S3Endpoint")
+		}
+	}
 	if cfg.Database.MaxTotalConns < 0 || cfg.Database.MaxOpenConns < 0 || cfg.Database.MaxOpenConns > 1<<31-1 || cfg.Database.MaxIdleConns < 0 || cfg.Database.ConnMaxLifetime < 0 || cfg.Database.ConnMaxIdleTime < 0 {
 		return errors.New("invalid database pool configuration")
 	}

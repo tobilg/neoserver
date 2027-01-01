@@ -36,8 +36,9 @@ func checkPublication(ctx context.Context, tx *sql.Tx, ws string, name publicati
  SELECT 1 FROM layers l JOIN services s ON l.service_id=s.id
  WHERE s.workspace_id=? AND l.public_id=? AND NOT (?='layer' AND l.id=?)
  UNION ALL SELECT 1 FROM coverages WHERE workspace_id=? AND public_id=? AND NOT (?='coverage' AND id=?)
+ UNION ALL SELECT 1 FROM tile_archives WHERE workspace_id=? AND public_id=? AND NOT (?='tile_archive' AND id=?)
  UNION ALL SELECT 1 FROM layer_groups WHERE workspace_id=? AND public_id=? AND NOT (?='group' AND id=?))`,
-		ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id).Scan(&conflict)
+		ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id, ws, name.publicID, name.kind, name.id).Scan(&conflict)
 	if err != nil {
 		return err
 	}

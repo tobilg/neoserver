@@ -192,6 +192,12 @@ func RegisterRoutes(r chi.Router, deps Dependencies) {
 						r.Delete("/", h.deleteService)
 						r.Post("/discover", h.discoverLayers)
 						r.Post("/discover-coverages", h.discoverCoverages)
+						r.Post("/discover-tiles", h.discoverTiles)
+						r.Get("/tile-archive", h.tileArchive)
+						r.Post("/tile-archive", h.tileArchive)
+						r.Put("/tile-archive", h.tileArchive)
+						r.Delete("/tile-archive", h.tileArchive)
+						r.Post("/tile-archive/refresh", h.tileArchive)
 						r.Post("/validate-sql", h.validateSQL) // SQL View validation
 						r.Route("/mosaic", func(r chi.Router) {
 							r.Get("/granules", h.listMosaicGranules)

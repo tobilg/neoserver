@@ -56,6 +56,8 @@ const connectionKeys: Record<string, string[]> = {
   geoparquet: ["path", "geometry_column", "id_column", "srid"],
   vectorfile: ["path", "layer", "geometry_column", "id_column", "srid"],
   rasterfile: ["path", "variables"],
+  pmtiles: ["path"],
+  mbtiles: ["path"],
   raster_mosaic: ["name", "directory", "pattern"],
 };
 
@@ -67,7 +69,13 @@ export function resourceSchema(
     return {
       ...formSchemas.Store,
       properties: {
-        ...formSchemas.Store.properties,
+        ...Object.fromEntries(
+          Object.entries(formSchemas.Store.properties ?? {}).filter(
+            ([key]) =>
+              key !== "cache_settings" ||
+              !["mbtiles", "pmtiles"].includes(String(row?.type)),
+          ),
+        ),
         connection_info: {
           type: "object",
           properties: Object.fromEntries(

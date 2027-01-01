@@ -31,6 +31,10 @@ type stacTestServer struct {
 // newSTACTestServer starts a server with STAC enabled under /base and two
 // workspaces, "one" and "two", whose catalogs are enabled and public.
 func newSTACTestServer(t *testing.T) *stacTestServer {
+	return newWorkspaceTestServer(t, true)
+}
+
+func newWorkspaceTestServer(t *testing.T, stacEnabled bool) *stacTestServer {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -40,7 +44,8 @@ func newSTACTestServer(t *testing.T) *stacTestServer {
 	}
 	cfg.Store.Path = filepath.Join(root, "catalog.duckdb")
 	cfg.Store.EncryptionKey = "abc123"
-	cfg.STAC.Enabled = true
+	cfg.STAC.Enabled = stacEnabled
+	cfg.Tiles.Enabled, cfg.WMTS.Enabled = !stacEnabled, !stacEnabled
 	cfg.STAC.DatabasePath = filepath.Join(root, "stac.duckdb")
 	cfg.Cache.Enabled = false
 	cfg.Audit.Enabled = false
@@ -63,7 +68,7 @@ func newSTACTestServer(t *testing.T) *stacTestServer {
 		t.Fatal(err)
 	}
 	for _, ws := range []string{one.ID, two.ID} {
-		if err = catalog.UpdateSTACSettings(ctx, ws, store.STACSettings{Enabled: true, Public: true}); err != nil {
+		if err = catalog.UpdateSTACSettings(ctx, ws, store.STACSettings{Enabled: stacEnabled, Public: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

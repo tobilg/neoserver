@@ -21,4 +21,4 @@ export AWS_EC2_METADATA_DISABLED="true"
 export NEOSRV_MINIO_ENDPOINT="http://127.0.0.1:${minio_port}"
 
 cd "${repo_root}"
-go test ./internal/tilecache -run '^TestMinIO' -count=1 -v
+make test-focused PKG='./internal/tilecache ./internal/datasource/tilearchive' TEST='^TestMinIO'

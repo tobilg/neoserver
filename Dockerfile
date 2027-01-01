@@ -44,7 +44,7 @@ COPY config ./config
 COPY --from=ui /internal/admin/dist ./internal/admin/dist
 
 # Build with CGO enabled for DuckDB support
-ARG VERSION=0.4.0
+ARG VERSION=0.5.0
 ARG COMMIT=unknown
 # Bound compiler concurrency on small/emulated builders. This only affects the
 # build processes, not the server's runtime GOMAXPROCS or container CPU limits.
@@ -80,7 +80,7 @@ RUN --mount=type=bind,from=closure,source=/closure/packages.txt,target=/tmp/pack
 # superseded package files in a lower layer.
 FROM scratch AS runtime
 COPY --from=runtime-base / /
-ARG VERSION=0.4.0
+ARG VERSION=0.5.0
 ARG COMMIT=unknown
 LABEL org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.revision=$COMMIT \

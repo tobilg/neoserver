@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
 	"github.com/tobilg/neoserver/internal/sld"
 	"github.com/tobilg/neoserver/internal/store"
 )
@@ -70,6 +71,8 @@ type Service struct {
 	Enabled        bool
 	Layers         map[string]*Layer    // keyed by public ID
 	Coverages      map[string]*Coverage // keyed by public ID
+	Archive        *store.TileArchive
+	ArchiveSource  *tilearchive.Reader
 	DataSource     datasource.DataSource
 	CoverageSource datasource.CoverageDataSource
 	CacheSettings  *store.ServiceCacheSettings
@@ -220,6 +223,7 @@ type Layer struct {
 type ResourceKind string
 
 const (
+	ResourceArchive  ResourceKind = "tile_archive"
 	ResourceFeature  ResourceKind = "feature"
 	ResourceCoverage ResourceKind = "coverage"
 	ResourceGroup    ResourceKind = "group"
@@ -240,6 +244,7 @@ type LayerGroup struct {
 // PublishedResource is the common read-only view used by WMS and map tiles.
 // Feature layers retain precedence when legacy records share an identifier.
 type PublishedResource struct {
+	Archive  *store.TileArchive
 	Kind     ResourceKind
 	Service  *Service
 	Layer    *Layer
@@ -273,6 +278,9 @@ func (r *PublishedResource) PublicID() string {
 	}
 	if r.Coverage != nil {
 		return r.Coverage.PublicID
+	}
+	if r.Archive != nil {
+		return r.Archive.PublicID
 	}
 	if r.Group != nil {
 		return r.Group.PublicID
@@ -480,8 +488,8 @@ func (w *Workspace) RemoveService(id string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if svc, ok := w.Services[id]; ok {
-		if svc.DataSource != nil {
-			svc.DataSource.Close()
+		if svc.backend() != nil {
+			svc.backend().Close()
 		}
 		delete(w.Services, id)
 	}
@@ -636,6 +644,9 @@ func (w *Workspace) HasPublishedResourceID(publicID string) bool {
 		return true
 	}
 	for _, service := range w.Services {
+		if service.Archive != nil && service.Archive.PublicID == publicID {
+			return true
+		}
 		if _, ok := service.Layers[publicID]; ok {
 			return true
 		}

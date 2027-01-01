@@ -5,10 +5,10 @@ package store
 // supported current version. Versions before catalogBaselineVersion are refused;
 // released baseline catalogs are upgraded by catalogMigrations.
 const catalogBaselineVersion = 25
-const schemaVersion = 27
+const schemaVersion = 28
 
 // schemaSQL contains the DDL for creating all backing store tables.
-const schemaSQL = dataRevisionSchema + `
+const schemaSQL = archiveSchema + dataRevisionSchema + `
 -- Retired role IDs must never restore grants held by old credentials.
 CREATE TABLE IF NOT EXISTS retired_roles (id VARCHAR PRIMARY KEY, retired_at TIMESTAMP DEFAULT current_timestamp);
 -- Schema version tracking

@@ -74,6 +74,7 @@ func snapshotService(service *Service) *Service {
 	out.ConnectionInfo = cloneMetadata(service.ConnectionInfo)
 	out.CacheSettings = cloneMetadata(service.CacheSettings)
 	out.Layers = cloneMetadata(service.Layers)
+	out.Archive = cloneMetadata(service.Archive)
 	out.Coverages = cloneMetadata(service.Coverages)
 	return &out
 }
@@ -128,13 +129,13 @@ func (r *Registry) acquireLocked(ws *Workspace) (*Workspace, func(), bool) {
 }
 
 func (r *Registry) leaseLocked(ws *Workspace) (*Workspace, func(), bool) {
-	sources := make([]datasource.DataSource, 0, len(ws.Services))
+	sources := make([]datasource.Backend, 0, len(ws.Services))
 	r.sourcesMu.Lock()
 	if r.sources == nil {
-		r.sources = make(map[datasource.DataSource]*sourceReference)
+		r.sources = make(map[datasource.Backend]*sourceReference)
 	}
 	for _, service := range ws.Services {
-		if source := service.DataSource; source != nil {
+		if source := service.backend(); source != nil {
 			ref := r.sources[source]
 			if ref == nil {
 				ref = &sourceReference{}
@@ -167,7 +168,7 @@ func (r *Registry) leaseLocked(ws *Workspace) (*Workspace, func(), bool) {
 
 // retireSource is called after removing a handle from the live graph. Existing
 // snapshots retain it until their last reader releases; new readers cannot get it.
-func (r *Registry) retireSource(source datasource.DataSource) {
+func (r *Registry) retireSource(source datasource.Backend) {
 	if source == nil {
 		return
 	}
@@ -203,6 +204,6 @@ func (r *Registry) removeServiceLocked(ws *Workspace, id string) {
 	r.quiescedServices[id] = true
 	if service := ws.Services[id]; service != nil {
 		delete(ws.Services, id)
-		r.retireSource(service.DataSource)
+		r.retireSource(service.backend())
 	}
 }

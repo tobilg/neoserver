@@ -25,6 +25,7 @@ import (
 	duckdbsource "github.com/tobilg/neoserver/internal/datasource/duckdb"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/datasource/rastermosaic"
+	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
 	"github.com/tobilg/neoserver/internal/httputil"
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/importer"
@@ -192,6 +193,7 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 		defaults.ConnMaxIdleTime = cfg.Database.ConnMaxIdleTime
 	}
 	registry := workspace.NewRegistry(s, postgis.ServiceFactory(defaults, cfg.Database.MaxTotalConns))
+	registry.SetArchiveFactory(tilearchive.NewFactory(cfg))
 	registry.SetCacheManager(cacheManager)
 	var tileJobManager *tilejobs.Manager
 	var stacManager *stacsource.Manager

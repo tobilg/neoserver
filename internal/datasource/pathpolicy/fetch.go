@@ -172,3 +172,24 @@ func SafeDialContext(ctx context.Context, network, address string) (net.Conn, er
 	dialer := &net.Dialer{}
 	return dialer.DialContext(ctx, network, net.JoinHostPort(strings.Trim(addresses[0].IP.String(), "[]"), port))
 }
+
+// CheckRangeURL applies both the path and authority policies without downloading.
+func CheckRangeURL(u *url.URL) error {
+	mu.RLock()
+	allowed := configured
+	mu.RUnlock()
+	if (u.Scheme != "https" && u.Scheme != "s3") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !exactRemoteAuthorityAllowed(u, allowed) || AllowPath(u.String(), allowed) != nil {
+		return fmt.Errorf("archive origin or path not allowed")
+	}
+	return nil
+}
+
+// RangeClient uses the same restricted resolver as whole-file downloads.
+func RangeClient() *http.Client {
+	return &http.Client{Transport: remoteTransport(), CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || req.URL.Scheme != "https" {
+			return fmt.Errorf("invalid archive redirect")
+		}
+		return CheckRangeURL(req.URL)
+	}}
+}

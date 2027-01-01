@@ -216,7 +216,7 @@ func getConsoleSchemas() openapi3.Schemas {
 	coverageDiscoveryList := schemaObject(openapi3.Schemas{"coverages": schemaArray("DiscoveredCoverage")}, "coverages")
 	coverageList := schemaObject(openapi3.Schemas{"coverages": schemaArray("Coverage")}, "coverages")
 	workspaceCounts := schemaObject(openapi3.Schemas{
-		"services": int64Value(), "layers": int64Value(), "coverages": int64Value(), "styles": int64Value(), "api_keys": int64Value(), "imports": int64Value(),
+		"services": int64Value(), "layers": int64Value(), "tile_archives": int64Value(), "coverages": int64Value(), "styles": int64Value(), "api_keys": int64Value(), "imports": int64Value(),
 	})
 	protocolFlags := schemaObject(openapi3.Schemas{
 		"stac": boolValue(), "ogcapi": boolValue(), "wms": boolValue(), "wfs": boolValue(), "wcs": boolValue(), "wmts": boolValue(), "ogc_tiles": boolValue(),

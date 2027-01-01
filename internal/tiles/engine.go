@@ -120,6 +120,9 @@ func (e *Engine) acquireRender(ctx context.Context) (func(), bool) {
 }
 
 func (e *Engine) Fetch(ctx context.Context, request EngineRequest) (*EngineResult, error) {
+	if request.Resource != nil && request.Resource.Archive != nil {
+		return e.fetchArchive(ctx, request)
+	}
 	identity, renderStyle, contentType, err := e.identity(request)
 	if err != nil {
 		return nil, err

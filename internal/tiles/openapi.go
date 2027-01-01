@@ -39,7 +39,18 @@ func tilePathParameter(name, description string) *openapi3.ParameterRef {
 }
 
 func tileOperation(id, summary string, parameters openapi3.Parameters, response *openapi3.ResponseRef) *openapi3.Operation {
-	return &openapi3.Operation{OperationID: id, Summary: summary, Parameters: parameters, Responses: tileResponses(response)}
+	op := &openapi3.Operation{OperationID: id, Summary: summary, Parameters: parameters, Responses: tileResponses(response)}
+	if id == "getVectorTile" || id == "collectionMap.getTile" {
+		op.Description = "Prebuilt archive collections serve their native format on WebMercatorQuad at the advertised zoom levels."
+		op.Responses.Set("204", &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription("No archive tile at this location")})
+		op.Responses.Set("503", tileResponse("Tile source unavailable", MediaTypeJSON, "Error"))
+		if id == "collectionMap.getTile" {
+			for _, f := range []string{MediaTypeJPEG, MediaTypeWEBP} {
+				response.Value.Content[f] = &openapi3.MediaType{Schema: tileSchemaRef("Binary")}
+			}
+		}
+	}
+	return op
 }
 
 func (h *workspaceHandler) buildWorkspaceOpenAPI(ws *workspace.Workspace, role string) *openapi3.T {

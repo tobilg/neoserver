@@ -323,6 +323,9 @@ func (h *handler) createLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.rejectArchiveService(w, workspaceID, serviceID) {
+		return
+	}
 	var req CreateLayerRequest
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "Bad Request", "invalid JSON")

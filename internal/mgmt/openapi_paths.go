@@ -5,6 +5,7 @@ import "github.com/getkin/kin-openapi/openapi3"
 // getPaths returns all API path definitions.
 func getPaths(params PathParams) *openapi3.Paths {
 	paths := openapi3.NewPaths()
+	archivePaths(paths, params)
 	public := openapi3.SecurityRequirements{}
 	paths.Set("/console/config", &openapi3.PathItem{Get: &openapi3.Operation{
 		Tags: []string{"Authentication"}, Summary: "Get browser console configuration", OperationID: "getConsoleConfig", Security: &public,
@@ -170,7 +171,7 @@ func getPaths(params PathParams) *openapi3.Paths {
 				Type: &openapi3.Types{"object"},
 				Properties: openapi3.Schemas{
 					"name":            {Value: openapi3.NewStringSchema()},
-					"type":            {Value: openapi3.NewStringSchema().WithEnum("postgis", "duckdb", "geoparquet", "vectorfile", "rasterfile", "raster_mosaic")},
+					"type":            {Value: openapi3.NewStringSchema().WithEnum("postgis", "duckdb", "geoparquet", "vectorfile", "rasterfile", "raster_mosaic", "pmtiles", "mbtiles")},
 					"connection_info": {Ref: "#/components/schemas/ConnectionInfo"},
 					"cache_settings":  {Ref: "#/components/schemas/ServiceCacheSettings"},
 					"enabled":         {Value: openapi3.NewBoolSchema()},

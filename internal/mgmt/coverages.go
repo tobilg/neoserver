@@ -104,6 +104,9 @@ func (h *handler) createCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Not Found", "workspace or service not found")
 		return
 	}
+	if h.rejectArchiveService(w, workspaceID, serviceID) {
+		return
+	}
 	var req CreateCoverageRequest
 	if readJSON(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "Bad Request", "invalid JSON")
