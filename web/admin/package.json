@@ -82,5 +82,10 @@
     "typescript-eslint-ts": "npm:typescript@^6.0.2",
     "vite": "^8.4.6",
     "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "orval": {
+      "js-yaml": "4.3.3"
+    }
   }
 }
