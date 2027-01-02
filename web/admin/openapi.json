@@ -1432,6 +1432,9 @@
             ],
             "type": "object"
           },
+          "projection": {
+            "$ref": "#/components/schemas/ProjectionPlan"
+          },
           "public": {
             "type": "boolean"
           },
@@ -1490,6 +1493,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "target_crs": {
+            "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
           },
           "tile_cache_generation": {
             "format": "int64",
@@ -1592,6 +1601,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "target_crs": {
+            "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
           },
           "tile_cache_quota_bytes": {
             "format": "int64",
@@ -1793,6 +1808,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "target_crs": {
+            "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
           },
           "tile_cache_quota_bytes": {
             "format": "int64",
@@ -2538,6 +2559,9 @@
       },
       "DiscoveredLayer": {
         "properties": {
+          "crs_origin": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -2629,6 +2653,46 @@
           "type",
           "geometry",
           "properties"
+        ],
+        "type": "object"
+      },
+      "GridReview": {
+        "properties": {
+          "active_jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/TileMatrixSetDefinition"
+          },
+          "impact_token": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sample_bounds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "workspaces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "definition",
+          "revision",
+          "workspaces",
+          "active_jobs",
+          "sample_bounds"
         ],
         "type": "object"
       },
@@ -2909,6 +2973,9 @@
             },
             "type": "array"
           },
+          "confirm_source_override": {
+            "type": "boolean"
+          },
           "description": {
             "type": "string"
           },
@@ -2938,6 +3005,12 @@
           },
           "source_srid": {
             "type": "integer"
+          },
+          "target_crs": {
+            "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
           },
           "target_geometry_column": {
             "type": "string"
@@ -3151,6 +3224,9 @@
             ],
             "type": "object"
           },
+          "projection": {
+            "$ref": "#/components/schemas/ProjectionPlan"
+          },
           "public": {
             "type": "boolean"
           },
@@ -3201,6 +3277,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "target_crs": {
+            "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
           },
           "tile_cache_generation": {
             "format": "int64",
@@ -3880,6 +3962,296 @@
           "client_id",
           "scopes",
           "redirect_uri"
+        ],
+        "type": "object"
+      },
+      "ProjectionDescriptor": {
+        "properties": {
+          "area": {
+            "type": "string"
+          },
+          "bounds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": "string"
+          },
+          "geographic": {
+            "type": "boolean"
+          },
+          "metres_per_unit": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "srid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "swap_xy": {
+            "type": "boolean"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "srid",
+          "uri",
+          "name",
+          "unit",
+          "geographic",
+          "swap_xy",
+          "metres_per_unit",
+          "bounds"
+        ],
+        "type": "object"
+      },
+      "ProjectionIssue": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "crs": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "operation",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ProjectionOverride": {
+        "properties": {
+          "additional_read_crs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "additional_write_crs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "layer",
+              "coverage",
+              "group"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ProjectionPlan": {
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "grid_fingerprint": {
+            "type": "string"
+          },
+          "grids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionIssue"
+            },
+            "type": "array"
+          },
+          "native_srid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "read": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "target_crs": {
+            "type": "string"
+          },
+          "target_srid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "write": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectionResource": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ProjectionPlan"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/ProjectionPlan"
+          },
+          "public_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "public_id"
+        ],
+        "type": "object"
+      },
+      "ProjectionReview": {
+        "properties": {
+          "additional_read_crs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocking_issues": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issues": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "preferred_read_crs": {
+            "type": "string"
+          },
+          "resource_overrides": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionOverride"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionResource"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "resources",
+          "issues",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ProjectionSearch": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionDescriptor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ProjectionSettings": {
+        "properties": {
+          "additional_read_crs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preferred_read_crs": {
+            "type": "string"
+          },
+          "resource_overrides": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionOverride"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "ProjectionValidation": {
+        "properties": {
+          "completed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "status"
         ],
         "type": "object"
       },
@@ -5103,6 +5475,9 @@
               "format": {
                 "type": "string"
               },
+              "grid_digest": {
+                "type": "string"
+              },
               "max_zoom": {
                 "type": "integer"
               },
@@ -5131,6 +5506,9 @@
                   "map",
                   "vector"
                 ],
+                "type": "string"
+              },
+              "transform_revision": {
                 "type": "string"
               }
             },
@@ -5214,6 +5592,9 @@
           "format": {
             "type": "string"
           },
+          "grid_digest": {
+            "type": "string"
+          },
           "max_zoom": {
             "type": "integer"
           },
@@ -5242,6 +5623,9 @@
               "map",
               "vector"
             ],
+            "type": "string"
+          },
+          "transform_revision": {
             "type": "string"
           }
         },
@@ -5389,6 +5773,38 @@
         },
         "type": "object"
       },
+      "TileEstimate": {
+        "properties": {
+          "bounds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "grid_digest": {
+            "type": "string"
+          },
+          "levels": {
+            "items": {
+              "$ref": "#/components/schemas/TileLevelEstimate"
+            },
+            "type": "array"
+          },
+          "total_tiles": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "transform_revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_tiles",
+          "levels",
+          "bounds"
+        ],
+        "type": "object"
+      },
       "TileJobProgress": {
         "properties": {
           "job_id": {
@@ -5404,6 +5820,23 @@
         "required": [
           "job_id",
           "zooms"
+        ],
+        "type": "object"
+      },
+      "TileLevelEstimate": {
+        "properties": {
+          "tiles": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "zoom": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "zoom",
+          "tiles"
         ],
         "type": "object"
       },
@@ -6101,7 +6534,7 @@
   "info": {
     "description": "REST API for managing workspaces, services, layers, API keys, roles, and OIDC claim mappings.",
     "title": "neoserver Management API",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -8852,6 +9285,68 @@
         ]
       }
     },
+    "/tile-matrix-sets/validate": {
+      "post": {
+        "operationId": "validateTileMatrixSet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileMatrixSetDefinition"
+              }
+            }
+          },
+          "description": "Normalize a tile grid and list affected workspaces",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridReview"
+                }
+              }
+            },
+            "description": "Normalize a tile grid and list affected workspaces"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Normalize a tile grid and list affected workspaces",
+        "tags": [
+          "Projections"
+        ]
+      }
+    },
     "/tile-matrix-sets/{tileMatrixSet}": {
       "delete": {
         "operationId": "deleteTileMatrixSet",
@@ -9034,6 +9529,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "confirm_in_use",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "impact_token",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -9078,6 +9595,16 @@
             },
             "description": "Insufficient permission, disabled login, or invalid CSRF"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Grid in use or stale revision"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -9087,6 +9614,16 @@
               }
             },
             "description": "Request body exceeds the configured limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid grid"
           },
           "426": {
             "content": {
@@ -12562,6 +13099,89 @@
         ]
       }
     },
+    "/workspaces/{workspace}/projections": {
+      "get": {
+        "operationId": "searchProjections",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionSearch"
+                }
+              }
+            },
+            "description": "Search installed horizontal CRSs"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Search installed horizontal CRSs",
+        "tags": [
+          "Projections"
+        ]
+      }
+    },
     "/workspaces/{workspace}/roles": {
       "get": {
         "operationId": "listWorkspaceRoles",
@@ -13573,6 +14193,16 @@
             },
             "description": "Insufficient permission, disabled login, or invalid CSRF"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict or stale projection review"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -13582,6 +14212,16 @@
               }
             },
             "description": "Request body exceeds the configured limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported target projection or grid"
           },
           "426": {
             "content": {
@@ -13931,7 +14571,7 @@
                 }
               }
             },
-            "description": "Coverage is referenced by a layer group"
+            "description": "Publication conflict or stale projection review"
           },
           "413": {
             "content": {
@@ -13942,6 +14582,16 @@
               }
             },
             "description": "Request body exceeds the configured limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported target projection or grid"
           },
           "426": {
             "content": {
@@ -14632,6 +15282,12 @@
                   "sql_view": {
                     "$ref": "#/components/schemas/SQLView"
                   },
+                  "target_crs": {
+                    "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "title": {
                     "description": "Human-readable title",
                     "type": "string"
@@ -14693,7 +15349,7 @@
                 }
               }
             },
-            "description": "public_id is already published in this workspace"
+            "description": "Publication conflict or stale projection review"
           },
           "413": {
             "content": {
@@ -14713,7 +15369,7 @@
                 }
               }
             },
-            "description": "Source layer is missing or unreadable"
+            "description": "Unsupported target projection or grid"
           },
           "426": {
             "content": {
@@ -15068,6 +15724,12 @@
                     },
                     "type": "array"
                   },
+                  "target_crs": {
+                    "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "title": {
                     "type": "string"
                   }
@@ -15138,7 +15800,7 @@
                 }
               }
             },
-            "description": "public_id conflicts or layer is referenced by a layer group"
+            "description": "Publication conflict or stale projection review"
           },
           "413": {
             "content": {
@@ -15158,7 +15820,7 @@
                 }
               }
             },
-            "description": "Source layer is missing or unreadable"
+            "description": "Unsupported target projection or grid"
           },
           "426": {
             "content": {
@@ -17159,6 +17821,16 @@
             },
             "description": "Workspace not found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Publication conflict or stale projection review"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -17168,6 +17840,16 @@
               }
             },
             "description": "Request body exceeds the configured limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported target projection or grid"
           },
           "426": {
             "content": {
@@ -17428,6 +18110,419 @@
         "summary": "Update OGC API settings",
         "tags": [
           "Settings"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/settings/projections": {
+      "get": {
+        "operationId": "getProjectionSettings",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionReview"
+                }
+              }
+            },
+            "description": "List projection settings and effective resource plans"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "List projection settings and effective resource plans",
+        "tags": [
+          "Projections"
+        ]
+      },
+      "put": {
+        "operationId": "updateProjectionSettings",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectionSettings"
+              }
+            }
+          },
+          "description": "Apply projection settings at the reviewed revision",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionReview"
+                }
+              }
+            },
+            "description": "Apply projection settings at the reviewed revision"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Apply projection settings at the reviewed revision",
+        "tags": [
+          "Projections"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/settings/projections/validate": {
+      "post": {
+        "operationId": "validateProjections",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectionSettings"
+              }
+            }
+          },
+          "description": "Preview projection changes",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionReview"
+                }
+              }
+            },
+            "description": "Preview projection changes"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionValidation"
+                }
+              }
+            },
+            "description": "Validation pending"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Preview projection changes",
+        "tags": [
+          "Projections"
+        ]
+      }
+    },
+    "/workspaces/{workspace}/settings/projections/validations/{validation}": {
+      "delete": {
+        "operationId": "cancelProjectionValidation",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "validation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Cancel or dismiss a projection validation",
+        "tags": [
+          "Projections"
+        ]
+      },
+      "get": {
+        "operationId": "getProjectionValidation",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "validation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionReview"
+                }
+              }
+            },
+            "description": "Check a pending projection validation"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectionValidation"
+                }
+              }
+            },
+            "description": "Validation pending"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Check a pending projection validation",
+        "tags": [
+          "Projections"
         ]
       }
     },
@@ -17706,6 +18801,16 @@
               }
             },
             "description": "Request body exceeds the configured limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown horizontal CRS"
           },
           "426": {
             "content": {
@@ -21755,6 +22860,79 @@
         ]
       }
     },
+    "/workspaces/{workspace}/tile-cache/jobs/estimate": {
+      "post": {
+        "operationId": "estimateTileCacheJob",
+        "parameters": [
+          {
+            "description": "Workspace ID",
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileCacheJobRequest"
+              }
+            }
+          },
+          "description": "Estimate tiles per matrix level",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TileEstimate"
+                }
+              }
+            },
+            "description": "Estimate tiles per matrix level"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Catalog changed or a dependency is in use"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid or unavailable projection, grid or job"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Busy or unavailable"
+          }
+        },
+        "summary": "Estimate tiles per matrix level",
+        "tags": [
+          "Projections"
+        ]
+      }
+    },
     "/workspaces/{workspace}/tile-cache/jobs/{job}": {
       "delete": {
         "operationId": "cancelTileCacheJob",
@@ -22190,6 +23368,13 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "available",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -22264,7 +23449,7 @@
             "description": "Service temporarily unavailable"
           }
         },
-        "summary": "List enabled workspace tile matrix sets",
+        "summary": "List enabled grids or all available workspace choices",
         "tags": [
           "Tile Matrix Sets"
         ]

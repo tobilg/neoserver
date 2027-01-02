@@ -40,19 +40,21 @@ type Bounds struct {
 // JobRequest is persisted after resource identifiers have been resolved.
 // Public management requests may initially provide Resource only.
 type JobRequest struct {
-	Operation     Operation `json:"operation"`
-	Resource      string    `json:"resource,omitempty"`
-	ResourceID    string    `json:"resource_id,omitempty"`
-	ResourceKind  string    `json:"resource_kind,omitempty"`
-	AllResources  bool      `json:"all_resources,omitempty"`
-	TileType      string    `json:"tile_type,omitempty"`
-	TileMatrixSet string    `json:"tile_matrix_set,omitempty"`
-	Format        string    `json:"format,omitempty"`
-	Style         string    `json:"style,omitempty"`
-	MinZoom       *int      `json:"min_zoom,omitempty"`
-	MaxZoom       *int      `json:"max_zoom,omitempty"`
-	Bounds        *Bounds   `json:"bounds,omitempty"`
-	Generation    int64     `json:"generation,omitempty"`
+	Operation         Operation `json:"operation"`
+	Resource          string    `json:"resource,omitempty"`
+	ResourceID        string    `json:"resource_id,omitempty"`
+	ResourceKind      string    `json:"resource_kind,omitempty"`
+	AllResources      bool      `json:"all_resources,omitempty"`
+	TileType          string    `json:"tile_type,omitempty"`
+	TileMatrixSet     string    `json:"tile_matrix_set,omitempty"`
+	Format            string    `json:"format,omitempty"`
+	Style             string    `json:"style,omitempty"`
+	MinZoom           *int      `json:"min_zoom,omitempty"`
+	MaxZoom           *int      `json:"max_zoom,omitempty"`
+	Bounds            *Bounds   `json:"bounds,omitempty"`
+	Generation        int64     `json:"generation,omitempty"`
+	GridDigest        string    `json:"grid_digest,omitempty"`
+	TransformRevision string    `json:"transform_revision,omitempty"`
 }
 
 type Job struct {
@@ -77,6 +79,7 @@ type Job struct {
 }
 
 type CreateJobInput struct {
+	Chunks      []JobChunk
 	WorkspaceID string
 	Request     JobRequest
 	TotalTiles  int64
@@ -86,6 +89,7 @@ type CreateJobInput struct {
 // JobUpdate is a full progress snapshot. Pointer fields allow status
 // transitions without accidentally clearing timestamps or error text.
 type JobUpdate struct {
+	Chunk           *JobChunk // optional atomic offset checkpoint
 	Status          *JobStatus
 	TotalTiles      *int64
 	ProcessedTiles  *int64
@@ -121,6 +125,7 @@ type JobStore interface {
 	ClaimNextTileCacheJob(ctx context.Context) (*Job, error)
 	CreateTileCacheJob(ctx context.Context, input CreateJobInput) (*Job, error)
 	GetTileCacheJob(ctx context.Context, id string) (*Job, error)
+	ActiveGridJobs(ctx context.Context, grid string) ([]string, error)
 	ListTileCacheJobs(ctx context.Context, workspaceID string, limit int) ([]*Job, error)
 	UpdateTileCacheJob(ctx context.Context, id string, update JobUpdate) (*Job, error)
 	RequestTileCacheJobCancel(ctx context.Context, id string) error
@@ -187,12 +192,25 @@ func (i *metadataIndex) CreateTileCacheJob(ctx context.Context, input CreateJobI
 		Status: JobQueued, TotalTiles: input.TotalTiles, CreatedBy: input.CreatedBy, CreatedAt: now, UpdatedAt: now}
 	i.writeMu.Lock()
 	defer i.writeMu.Unlock()
-	_, err = i.db.ExecContext(ctx, `INSERT INTO tile_cache_jobs
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO tile_cache_jobs
 		(id, workspace_id, request_json, status, total_tiles, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, job.ID, job.WorkspaceID, string(requestJSON), job.Status,
 		job.TotalTiles, job.CreatedBy, now, now)
 	if err != nil {
 		return nil, fmt.Errorf("create tile cache job: %w", err)
+	}
+	// Publish the job and its chunks atomically. A worker must never
+	// claim a bounded job while its chunk rows are still being inserted.
+	if err := insertJobChunks(ctx, tx, job.ID, input.Chunks); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return job, nil
 }
@@ -210,6 +228,26 @@ func (i *metadataIndex) getTileCacheJob(ctx context.Context, id string) (*Job, e
 		return nil, fmt.Errorf("get tile cache job: %w", err)
 	}
 	return job, nil
+}
+
+// ActiveGridJobs is independent of the bounded history shown in the UI.
+func (i *metadataIndex) ActiveGridJobs(ctx context.Context, grid string) ([]string, error) {
+	rows, err := i.db.QueryContext(ctx, `SELECT id FROM tile_cache_jobs
+ WHERE status IN ('queued','running','cancelling') AND json_extract_string(request_json, '$.tile_matrix_set') = ?
+ ORDER BY created_at,id`, grid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (i *metadataIndex) ListTileCacheJobs(ctx context.Context, workspaceID string, limit int) ([]*Job, error) {
@@ -249,6 +287,9 @@ func (i *metadataIndex) UpdateTileCacheJob(ctx context.Context, id string, updat
 	}
 	if update.Status != nil {
 		job.Status = *update.Status
+		if job.CancelRequested && job.Status == JobRunning {
+			job.Status = JobCancelling
+		}
 	}
 	if update.TotalTiles != nil {
 		job.TotalTiles = *update.TotalTiles
@@ -286,7 +327,21 @@ func (i *metadataIndex) UpdateTileCacheJob(ctx context.Context, id string, updat
 		job.CompletedAt = &value
 	}
 	job.UpdatedAt = time.Now().UTC()
-	_, err = i.db.ExecContext(ctx, `UPDATE tile_cache_jobs SET status=?, total_tiles=?, processed_tiles=?,
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if c := update.Chunk; c != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE tile_cache_job_chunks SET next_offset=?,status=?,attempts=?,last_error=?,updated_at=? WHERE id=? AND job_id=?`, c.NextOffset, c.Status, c.Attempts, c.LastError, job.UpdatedAt, c.ID, id)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return nil, errors.New("tile chunk checkpoint missing")
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE tile_cache_jobs SET status=?, total_tiles=?, processed_tiles=?,
 		succeeded_tiles=?, skipped_tiles=?, failed_tiles=?, bytes_written=?, bytes_deleted=?,
 		cancel_requested=?, error_message=?, started_at=?, completed_at=?, updated_at=? WHERE id=?`,
 		job.Status, job.TotalTiles, job.ProcessedTiles, job.SucceededTiles, job.SkippedTiles,
@@ -295,7 +350,7 @@ func (i *metadataIndex) UpdateTileCacheJob(ctx context.Context, id string, updat
 	if err != nil {
 		return nil, fmt.Errorf("update tile cache job: %w", err)
 	}
-	return job, nil
+	return job, tx.Commit()
 }
 
 func (i *metadataIndex) RequestTileCacheJobCancel(ctx context.Context, id string) error {
@@ -331,10 +386,10 @@ func (i *metadataIndex) ResetInterruptedTileCacheJobs(ctx context.Context) error
 	if _, err := tx.ExecContext(ctx, `UPDATE tile_cache_job_chunks SET status='queued', updated_at=? WHERE status='running'`, now); err != nil {
 		return fmt.Errorf("reset tile cache chunks: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tile_cache_jobs SET status='queued', updated_at=? WHERE status='running'`, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE tile_cache_jobs SET status='queued', updated_at=? WHERE status='running' AND cancel_requested=false`, now); err != nil {
 		return fmt.Errorf("reset tile cache jobs: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tile_cache_jobs SET status='cancelled', completed_at=?, updated_at=? WHERE status='cancelling'`, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE tile_cache_jobs SET status='cancelled', completed_at=?, updated_at=? WHERE status='cancelling' OR (status IN ('queued','running') AND cancel_requested=true)`, now, now); err != nil {
 		return fmt.Errorf("finish cancelled tile cache jobs: %w", err)
 	}
 	return tx.Commit()
@@ -351,6 +406,13 @@ func (i *metadataIndex) ReplaceTileCacheJobChunks(ctx context.Context, jobID str
 	if _, err := tx.ExecContext(ctx, "DELETE FROM tile_cache_job_chunks WHERE job_id=?", jobID); err != nil {
 		return err
 	}
+	if err := insertJobChunks(ctx, tx, jobID, chunks); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertJobChunks(ctx context.Context, tx *sql.Tx, jobID string, chunks []JobChunk) error {
 	now := time.Now().UTC()
 	for index := range chunks {
 		chunk := &chunks[index]
@@ -368,7 +430,7 @@ func (i *metadataIndex) ReplaceTileCacheJobChunks(ctx context.Context, jobID str
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (i *metadataIndex) ListTileCacheJobChunks(ctx context.Context, jobID string) ([]JobChunk, error) {

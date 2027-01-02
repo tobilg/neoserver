@@ -73,7 +73,7 @@ UTFGrid uses a four-pixel grid resolution, applies the normal feature/vertex/que
 
 `WMS.MaxOutputBytes` is enforced for every encoder, including archive and document formats. WMS 1.3.0 follows the CRS axis order; EPSG:4326 uses latitude,longitude BBOX order, while CRS:84 uses longitude,latitude.
 
-Published WCS coverages are also WMS layers. They can be mixed with feature layers in `LAYERS`, reprojected to any EPSG CRS available to GDAL/PROJ, queried with GetFeatureInfo for raw band values, and portrayed with RasterSymbolizer. WCS responses remain raw and unstyled.
+Published WCS coverages are also WMS layers. They can be mixed with feature layers in `LAYERS`, reprojected to [supported output projections](projections.md#service-behavior), queried with GetFeatureInfo for raw band values, and portrayed with RasterSymbolizer. WCS responses remain raw and unstyled.
 
 Global controls cover width, height, total pixels, maximum rendered features and vertices, concurrency, queue time, and optional geometry simplification.
 

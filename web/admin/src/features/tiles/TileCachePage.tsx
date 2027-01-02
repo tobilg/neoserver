@@ -32,12 +32,10 @@ import { QueryError } from "@/components/QueryError";
 import { ResourcePage } from "@/features/shared/ResourcePage";
 import {
   getListTileMatrixSetsQueryKey,
-  getTileMatrixSet,
   useDeleteTileMatrixSet,
   useListTileMatrixSets,
-  usePutTileMatrixSet,
 } from "@/api/generated/tile-matrix-sets/tile-matrix-sets";
-import type { TileMatrixSetDefinition } from "@/api/generated/models";
+import { GridDialog } from "./GridDialog";
 
 interface Stats {
   enabled: boolean;
@@ -173,7 +171,13 @@ export function TileCachePage() {
         </Button>
       }
     >
-      {open && <TileJobDialog workspace={ws} onClose={() => setOpen(false)} />}
+      {open && (
+        <TileJobDialog
+          workspace={ws}
+          usage={usage}
+          onClose={() => setOpen(false)}
+        />
+      )}
       <QueryError
         error={stats.error}
         retry={() => stats.refetch()}
@@ -262,44 +266,33 @@ export function TileCachePage() {
 export function TileMatrixSetsPage() {
   const client = useQueryClient();
   const sets = useListTileMatrixSets();
-  const put = usePutTileMatrixSet();
+
   const remove = useDeleteTileMatrixSet();
 
   const invalidate = () =>
     client.invalidateQueries({ queryKey: getListTileMatrixSetsQueryKey() });
 
-  // Custom grids are created and updated through the same idempotent PUT.
-  const save = async (id: string, body: unknown) => {
-    await put.mutateAsync({
-      tileMatrixSet: id,
-      data: body as TileMatrixSetDefinition,
-    });
-    await invalidate();
-  };
-
   return (
     <ResourcePage
       title="Tile matrix sets"
-      description="Built-in and custom bounded top-left grids for EPSG:3857 and CRS84."
+      description="Manage built-in grids and custom top-left grids in projected metres."
       rows={sets.data?.tile_matrix_sets ?? []}
       isLoading={sets.isLoading}
       error={sets.error}
       urlKey="tile_matrix_sets"
       columns={["id", "title", "crs", "uri", "built_in"]}
       onRefresh={invalidate}
-      createLabel="Add custom set"
-      createTemplate={{
-        id: "",
-        title: "",
-        crs: "http://www.opengis.net/def/crs/EPSG/0/3857",
-        orderedAxes: ["X", "Y"],
-        tileMatrices: [],
-      }}
-      onCreate={(body) => save(String(body.id), body)}
-      onLoadItem={(row) => getTileMatrixSet(String(row.id))}
-      editValue={(row) => row.definition ?? row}
-      onUpdate={(row, body) => save(String(row.id), body)}
-      canUpdate={(row) => !row.built_in}
+      extraAction={(onDirty) => (
+        <GridDialog onDirty={onDirty} refresh={invalidate} />
+      )}
+      renderActions={(row, refresh, onDirty) => (
+        <GridDialog
+          id={String(row.id)}
+          readOnly={!!row.built_in}
+          onDirty={onDirty}
+          refresh={refresh}
+        />
+      )}
       canDelete={(row) => !row.built_in}
       onDelete={async (row) => {
         await remove.mutateAsync({ tileMatrixSet: String(row.id) });

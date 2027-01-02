@@ -140,6 +140,8 @@ type Stats struct {
 }
 
 type Selector struct {
+	Generation  int64
+	GridDigest  string
 	WorkspaceID string
 	ResourceID  string
 	TileType    string

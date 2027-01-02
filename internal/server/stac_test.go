@@ -34,7 +34,7 @@ func newSTACTestServer(t *testing.T) *stacTestServer {
 	return newWorkspaceTestServer(t, true)
 }
 
-func newWorkspaceTestServer(t *testing.T, stacEnabled bool) *stacTestServer {
+func newWorkspaceTestServer(t testing.TB, stacEnabled bool, configure ...func(*conf.Config)) *stacTestServer {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -54,6 +54,9 @@ func newWorkspaceTestServer(t *testing.T, stacEnabled bool) *stacTestServer {
 	cfg.Server.BasePath = "/base"
 	cfg.Server.UrlBase = "http://example.test"
 	cfg.Datasource.AllowedPaths = []string{root + "/**"}
+	for _, setup := range configure {
+		setup(&cfg)
+	}
 	catalog, _, err := store.Init(store.Config{Path: cfg.Store.Path, EncryptionKey: "abc123"})
 	if err != nil {
 		t.Fatal(err)

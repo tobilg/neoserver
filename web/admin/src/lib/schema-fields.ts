@@ -46,7 +46,7 @@ const names: Record<string, string> = {
   count_timeout_ms: "Count timeout (ms)",
   processing_timeout_ms: "Processing timeout (ms)",
   source_srid: "Source CRS (EPSG code)",
-  target_srid: "Target CRS (EPSG code)",
+  target_srid: "Store imported coordinates in (EPSG code)",
   sslmode: "SSL mode",
   connection_info: "Connection",
   cache_settings: "Cache settings",

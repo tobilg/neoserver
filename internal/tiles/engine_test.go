@@ -1,6 +1,7 @@
 package tiles
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/tobilg/neoserver/internal/store"
@@ -65,5 +66,53 @@ func TestGroupIdentityIncludesChildGeneration(t *testing.T) {
 	}
 	if first.CanonicalKey() == second.CanonicalKey() {
 		t.Fatal("child generation did not change the group cache identity")
+	}
+}
+
+func TestMatrixScaleIdentity(t *testing.T) {
+	cfg, ws := newTestConfig(), newTestWorkspace()
+	cfg.Tiles.MaxZoom = 20
+	addTestLayer(ws, "roads", &fakeDataSource{})
+	addTestCoverage(ws, "raster")
+	ws.Groups = map[string]*workspace.LayerGroup{"base": {ID: "base", PublicID: "base", Enabled: true, Members: []store.LayerGroupMember{{Resource: "roads"}}}}
+	engine := NewEngine(cfg, nil, nil, nil)
+	r := EngineRequest{Workspace: ws, Resource: ws.GetResource("roads"), TileType: "map", MatrixSet: TMSWorldCRS84Quad, Format: MediaTypePNG}
+	check := func(want bool) string {
+		t.Helper()
+		tile, err := engine.PrepareJobTile(r)
+		if err != nil || strings.HasSuffix(tile.Identity().StyleDigest, matrixScaleVersion) != want {
+			t.Fatal(tile.Identity(), err)
+		}
+		return tile.Revision()
+	}
+	check(true)
+	r.Resource = ws.GetResource("base")
+	check(true)
+	r.Resource = ws.GetResource("raster")
+	check(false)
+	r.Resource = ws.GetResource("roads")
+	r.TileType = "vector"
+	check(false)
+	r.TileType, r.MatrixSet = "map", TMSWebMercatorQuad
+	rev := check(false)
+	r.Zoom = 20
+	check(false)
+	r.Column, r.Row = 1<<19, 1<<19
+	if check(true) != rev {
+		t.Fatal("near-origin scale changed coordinate-independent job revision")
+	}
+}
+
+func BenchmarkJobTileRevision(b *testing.B) {
+	ws := newTestWorkspace()
+	addTestLayer(ws, "roads", &fakeDataSource{})
+	engine := NewEngine(newTestConfig(), nil, nil, nil)
+	r := EngineRequest{Workspace: ws, Resource: ws.GetResource("roads"), TileType: "map", MatrixSet: TMSWorldCRS84Quad, Format: MediaTypePNG, Force: true, UseCache: true}
+	b.ReportAllocs()
+	for b.Loop() {
+		tile, err := engine.PrepareJobTile(r)
+		if err != nil || tile.Revision() == "" {
+			b.Fatal(err)
+		}
 	}
 }

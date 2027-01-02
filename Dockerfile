@@ -11,6 +11,8 @@ COPY web/admin/*.ts web/admin/*.json web/admin/index.html web/admin/eslint.confi
 COPY web/admin/src ./src
 COPY web/admin/public ./public
 COPY web/admin/scripts ./scripts
+# TypeScript checks grid tests against the same numeric controls as Go.
+COPY testing/fixtures/projections/*.json /testing/fixtures/projections/
 RUN npm run codegen && npm run build
 
 # Compile against the pinned OSGeo build; the closure stage extracts only the
@@ -44,7 +46,7 @@ COPY config ./config
 COPY --from=ui /internal/admin/dist ./internal/admin/dist
 
 # Build with CGO enabled for DuckDB support
-ARG VERSION=0.5.0
+ARG VERSION=0.6.0
 ARG COMMIT=unknown
 # Bound compiler concurrency on small/emulated builders. This only affects the
 # build processes, not the server's runtime GOMAXPROCS or container CPU limits.
@@ -80,7 +82,7 @@ RUN --mount=type=bind,from=closure,source=/closure/packages.txt,target=/tmp/pack
 # superseded package files in a lower layer.
 FROM scratch AS runtime
 COPY --from=runtime-base / /
-ARG VERSION=0.5.0
+ARG VERSION=0.6.0
 ARG COMMIT=unknown
 LABEL org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.revision=$COMMIT \

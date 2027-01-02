@@ -416,6 +416,14 @@ func (i *metadataIndex) selectEntries(ctx context.Context, selector Selector, li
 			args = append(args, filter.value)
 		}
 	}
+	if selector.Generation > 0 {
+		query += " AND generation=?"
+		args = append(args, selector.Generation)
+	}
+	if selector.GridDigest != "" {
+		query += " AND contains(style_digest, ?)"
+		args = append(args, "#tms="+selector.GridDigest)
+	}
 	if selector.MinZoom != nil {
 		query += " AND zoom>=?"
 		args = append(args, *selector.MinZoom)

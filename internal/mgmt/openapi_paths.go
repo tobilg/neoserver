@@ -344,6 +344,7 @@ func getPaths(params PathParams) *openapi3.Paths {
 					"title":        {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Description: "Human-readable title"}},
 					"description":  {Value: openapi3.NewStringSchema()},
 					"enabled":      {Value: openapi3.NewBoolSchema()},
+					"target_crs":   targetSchema(),
 					"crs_default":  {Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}, Description: "Default CRS EPSG code (defaults to 4326)"}},
 					"dimensions": {Value: &openapi3.Schema{
 						Type:  &openapi3.Types{"array"},
@@ -395,6 +396,7 @@ func getPaths(params PathParams) *openapi3.Paths {
 					"title":         {Value: openapi3.NewStringSchema()},
 					"description":   {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Nullable: true}},
 					"enabled":       {Value: openapi3.NewBoolSchema()},
+					"target_crs":    targetSchema(),
 					"crs_default":   {Value: openapi3.NewIntegerSchema()},
 					"dimensions": {Value: &openapi3.Schema{
 						Type:  &openapi3.Types{"array"},
@@ -1244,5 +1246,6 @@ func getPaths(params PathParams) *openapi3.Paths {
 	}
 	paths.Value("/roles").Post.Responses.Set("409", errResp(409, "Role ID already exists or has been retired"))
 	paths.Value("/workspaces/{workspace}/imports").Post.Responses.Set("408", errResp(408, "Upload idle or total timeout exceeded"))
+	projectionPaths(paths, params)
 	return paths
 }

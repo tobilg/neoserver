@@ -197,9 +197,13 @@ test("import plan uses fields and renders a map plus the same sample table", asy
   expect(fixture.plan).toBeUndefined();
   await page.getByLabel("Public ID *", { exact: true }).fill("imported_roads");
   await page.locator("summary", { hasText: /^Advanced options/ }).click();
-  await page.getByLabel("Target CRS (EPSG code)", { exact: true }).fill("");
+  await page
+    .getByLabel("Store imported coordinates in (EPSG code)", { exact: true })
+    .fill("");
   await expect(
-    page.getByLabel("Target CRS (EPSG code)", { exact: true }),
+    page.getByLabel("Store imported coordinates in (EPSG code)", {
+      exact: true,
+    }),
   ).toHaveValue("");
   await page.getByLabel("Target name for roads.name").fill("road_name");
   await page

@@ -226,7 +226,7 @@ func TestGetTMSSRID(t *testing.T) {
 	if srid := GetTMSSRID(TMSWorldCRS84Quad); srid != 4326 {
 		t.Errorf("WorldCRS84Quad SRID = %d, want 4326", srid)
 	}
-	if srid := GetTMSSRID("NoSuchTMS"); srid != 4326 {
-		t.Errorf("unknown TMS SRID = %d, want default 4326", srid)
+	if srid := GetTMSSRID("NoSuchTMS"); srid != 0 {
+		t.Errorf("unknown TMS SRID = %d, want 0", srid)
 	}
 }

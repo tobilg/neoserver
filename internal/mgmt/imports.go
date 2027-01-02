@@ -158,13 +158,35 @@ func (h *handler) getImportHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
+
+// Keep the presence-sensitive target validation at the HTTP boundary.
+// The stored plan only needs the resolved value.
+func readImportPlan(r *http.Request) (store.ImportPlan, error) {
+	var body struct {
+		ServiceName string `json:"service_name"`
+		Layers      []struct {
+			store.ImportLayerPlan
+			Target createTarget `json:"target_crs"`
+		} `json:"layers"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return store.ImportPlan{}, err
+	}
+	plan := store.ImportPlan{ServiceName: body.ServiceName}
+	for _, l := range body.Layers {
+		l.TargetCRS = string(l.Target)
+		plan.Layers = append(plan.Layers, l.ImportLayerPlan)
+	}
+	return plan, nil
+}
+
 func (h *handler) setImportPlan(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.workspaceImport(w, r)
 	if !ok {
 		return
 	}
-	var plan store.ImportPlan
-	if readJSON(r, &plan) != nil {
+	plan, err := readImportPlan(r)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "Bad Request", "invalid import plan")
 		return
 	}

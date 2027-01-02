@@ -76,6 +76,51 @@ describe("LayerDiscoveryDialog", () => {
   });
   afterEach(cleanup);
 
+  it("applies a shared target and lets a single sibling inherit without rewriting the source", async () => {
+    const writes: Record<string, unknown>[] = [];
+    apiFetchMock.mockImplementation(
+      async (path: string, opts?: RequestInit) => {
+        if (path.includes("/projections?"))
+          return {
+            items: [
+              {
+                code: "EPSG:7791",
+                name: "RDN2008",
+                area: "Italy",
+                unit: "metre",
+              },
+            ],
+          };
+        if (path.endsWith("/discover"))
+          return {
+            layers: [
+              { name: "roads", srid: 25832 },
+              { name: "rivers", srid: 4326 },
+            ],
+          };
+        if (opts?.method === "POST") {
+          writes.push(JSON.parse(String(opts.body)));
+          return {};
+        }
+        return { layers: [] };
+      },
+    );
+    renderDialog();
+    await openAndDiscover();
+    fireEvent.click(await screen.findByText("Apply projection to selected"));
+    fireEvent.click(await screen.findByText("EPSG:7791"));
+    fireEvent.click(
+      screen.getAllByLabelText("Target projection (optional)")[1],
+    );
+    fireEvent.click(screen.getByText("Inherit"));
+    fireEvent.click(screen.getByRole("button", { name: "Publish 2 layers" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[0]).toMatchObject({
+      crs_default: 25832,
+      target_crs: "EPSG:7791",
+    });
+    expect(writes[1]).not.toHaveProperty("target_crs");
+  });
   it("retains names, selection and removed-source drafts across refresh failures and changes", async () => {
     let layers = [{ name: "roads" }, { name: "buildings" }];
     let fail = false;

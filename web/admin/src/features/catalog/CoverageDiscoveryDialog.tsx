@@ -1,3 +1,5 @@
+import { invalidateProjections } from "@/features/projections/invalidate";
+import { ProjectionPicker } from "@/features/projections/ProjectionPicker";
 import { datasourceCapabilities } from "@/lib/datasource-capabilities";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
@@ -50,7 +52,7 @@ export function CoverageDiscoveryDialog({
   const [open, setOpen] = useState(false);
   const [serviceID, setServiceID] = useState(initialServiceID);
   const [drafts, setDrafts] = useState<
-    Record<string, { public_id: string; title: string }>
+    Record<string, { public_id: string; title: string; target_crs?: string }>
   >({});
   const [dirty, setDirty] = useState(false);
   const [published, setPublished] = useState<Set<string>>(new Set());
@@ -146,13 +148,16 @@ export function CoverageDiscoveryDialog({
         );
         return (
           draft &&
-          (draft.public_id !== defaultID ||
+          (draft.target_crs ||
+            draft.public_id !== defaultID ||
             draft.title !== (source.title || source.source_coverage))
         );
       });
       setDirty(remainingEdits);
       onDirty?.(remainingEdits);
       // Keep the dialog open with a per-source success state for further publications.
+      if (drafts[coverage.source_coverage].target_crs)
+        return void (await invalidateProjections(client, workspace));
       await Promise.all([
         client.invalidateQueries({
           queryKey: getListCoveragesQueryKey(workspace, serviceID),
@@ -385,6 +390,24 @@ export function CoverageDiscoveryDialog({
                             setDrafts({
                               ...drafts,
                               [source]: { ...draft, title: event.target.value },
+                            });
+                            setDirty(true);
+                            onDirty?.(true);
+                          }}
+                        />
+                        <ProjectionPicker
+                          workspace={workspace}
+                          coverage
+                          source={coverage.info.srid || 0}
+                          value={draft.target_crs}
+                          disabled={publish.isPending}
+                          onChange={(target) => {
+                            setDrafts({
+                              ...drafts,
+                              [source]: {
+                                ...draft,
+                                target_crs: target || undefined,
+                              },
                             });
                             setDirty(true);
                             onDirty?.(true);

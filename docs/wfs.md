@@ -1,5 +1,7 @@
 # WFS 2.0
 
+See [projection settings](projections.md#service-behavior) to set a publication default, request another output CRS or allow an additional transaction input on a PostGIS table.
+
 WFS is exposed at:
 
 ~~~text

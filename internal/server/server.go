@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +25,7 @@ import (
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/datasource/rastermosaic"
 	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
+	"github.com/tobilg/neoserver/internal/gridcatalog"
 	"github.com/tobilg/neoserver/internal/httputil"
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/importer"
@@ -123,21 +123,7 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 			"tiles_enabled", cacheConfig.Tiles.Enabled,
 		)
 	}
-	records, err := s.ListTileMatrixSets(ctx)
-	if err != nil {
-		cacheManager.Close()
-		return nil, fmt.Errorf("load custom tile matrix sets: %w", err)
-	}
-	definitions := make([]*tiles.TileMatrixSetDefinition, 0, len(records))
-	for _, record := range records {
-		var definition tiles.TileMatrixSetDefinition
-		if err := json.Unmarshal(record.Definition, &definition); err != nil {
-			cacheManager.Close()
-			return nil, fmt.Errorf("decode custom tile matrix set %q: %w", record.ID, err)
-		}
-		definitions = append(definitions, &definition)
-	}
-	if err := tiles.ReplaceCustomTileMatrixSets(definitions); err != nil {
+	if err := gridcatalog.Reload(ctx, s, logger); err != nil {
 		cacheManager.Close()
 		return nil, fmt.Errorf("configure custom tile matrix sets: %w", err)
 	}
@@ -233,6 +219,7 @@ func New(ctx context.Context, cfg conf.Config, logger *slog.Logger, s *store.Duc
 	}
 
 	registry.SetLogger(logger)
+	registry.SetGridResolver(tiles.GetTMSSRID)
 	// Load existing workspaces from store
 	if err := registry.Load(ctx); err != nil {
 		cleanupTileResources()

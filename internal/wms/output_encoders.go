@@ -17,6 +17,7 @@ import (
 
 	"github.com/airbusgeo/godal"
 	"github.com/google/uuid"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource/rastergrid"
 	"github.com/tobilg/neoserver/internal/gdalcap"
 	"github.com/tobilg/neoserver/internal/renderer"
@@ -208,7 +209,7 @@ func buildPNGMapURL(baseURL string, req *GetMapRequest) string {
 
 func wireBBox(req *GetMapRequest) string {
 	values := [4]float64{req.BBox.MinX, req.BBox.MinY, req.BBox.MaxX, req.BBox.MaxY}
-	if req.SRID == 4326 && !strings.EqualFold(req.CRS, "CRS:84") && !strings.EqualFold(req.CRS, "OGC:CRS84") {
+	if d, err := crs.Resolve(req.CRS); err == nil && d.SwapXY {
 		values = [4]float64{req.BBox.MinY, req.BBox.MinX, req.BBox.MaxY, req.BBox.MaxX}
 	}
 	parts := make([]string, 4)

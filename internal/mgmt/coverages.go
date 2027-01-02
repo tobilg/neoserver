@@ -10,11 +10,17 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
 
+type coverageResponse struct {
+	*store.Coverage
+	Projection *projection.Plan `json:"projection,omitempty"`
+}
 type CreateCoverageRequest struct {
+	TargetCRS            createTarget               `json:"target_crs,omitempty"`
 	SourceCoverage       string                     `json:"source_coverage"`
 	PublicID             string                     `json:"public_id"`
 	Title                string                     `json:"title,omitempty"`
@@ -32,6 +38,7 @@ type CreateCoverageRequest struct {
 }
 
 type UpdateCoverageRequest struct {
+	TargetCRS            targetPatch                `json:"target_crs,omitempty"`
 	PublicID             *string                    `json:"public_id,omitempty"`
 	Title                *string                    `json:"title,omitempty"`
 	Description          *string                    `json:"description,omitempty"`
@@ -81,7 +88,7 @@ func (h *handler) discoverCoverages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listCoverages(w http.ResponseWriter, r *http.Request) {
-	_, serviceID, coverageStore, err := h.coverageContext(r)
+	workspaceID, serviceID, coverageStore, err := h.coverageContext(r)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Not Found", "workspace or service not found")
 		return
@@ -95,7 +102,12 @@ func (h *handler) listCoverages(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []*store.Coverage{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"coverages": items})
+
+	rows := make([]coverageResponse, 0, len(items))
+	for _, item := range items {
+		rows = append(rows, coverageResponse{item, h.resourcePlan(workspaceID, serviceID, item.PublicID, item.ID)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"coverages": rows})
 }
 
 func (h *handler) createCoverage(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +190,10 @@ func (h *handler) createCoverage(w http.ResponseWriter, r *http.Request) {
 		extentSRID, _ = crs.Parse(source.Info.CRS)
 	}
 	nativeExtent := &store.SpatialExtent{MinX: source.Info.Envelope[0], MinY: source.Info.Envelope[1], MaxX: source.Info.Envelope[2], MaxY: source.Info.Envelope[3], SRID: extentSRID}
-	item, err := h.registry.CreateCoverage(r.Context(), workspaceID, store.CreateCoverageInput{ServiceID: serviceID, SourceCoverage: req.SourceCoverage, PublicID: req.PublicID, Title: req.Title, Description: req.Description, Enabled: enabled, Public: req.Public, AllowedRoles: req.AllowedRoles, RangeFields: req.RangeFields, Dimensions: coverageDimensions(req.Dimensions), DefaultStyle: req.DefaultStyle, Styles: req.Styles, Resampling: req.Resampling, WCS20CoverageSubtype: req.WCS20CoverageSubtype, NativeExtent: nativeExtent, TileCacheQuotaBytes: req.TileCacheQuotaBytes})
+	item, err := h.registry.CreateCoverage(r.Context(), workspaceID, store.CreateCoverageInput{TargetCRS: string(req.TargetCRS), ServiceID: serviceID, SourceCoverage: req.SourceCoverage, PublicID: req.PublicID, Title: req.Title, Description: req.Description, Enabled: enabled, Public: req.Public, AllowedRoles: req.AllowedRoles, RangeFields: req.RangeFields, Dimensions: coverageDimensions(req.Dimensions), DefaultStyle: req.DefaultStyle, Styles: req.Styles, Resampling: req.Resampling, WCS20CoverageSubtype: req.WCS20CoverageSubtype, NativeExtent: nativeExtent, TileCacheQuotaBytes: req.TileCacheQuotaBytes})
+	if projectionError(w, err) {
+		return
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		if err == store.ErrDuplicateKey {
@@ -187,7 +202,12 @@ func (h *handler) createCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "Error", "failed to create coverage")
 		return
 	}
-	writeJSON(w, http.StatusCreated, item)
+	saved, err := coverageStore.GetCoverage(r.Context(), item.ID)
+	if err != nil {
+		writeError(w, 500, "Error", "Coverage saved but could not be read.")
+		return
+	}
+	writeJSON(w, http.StatusCreated, coverageResponse{saved, item.Projection})
 }
 
 func (h *handler) findCoverage(r *http.Request, serviceID string, coverageStore store.CoverageStore) (*store.Coverage, error) {
@@ -211,7 +231,7 @@ func (h *handler) findCoverage(r *http.Request, serviceID string, coverageStore 
 }
 
 func (h *handler) getCoverage(w http.ResponseWriter, r *http.Request) {
-	_, serviceID, coverageStore, err := h.coverageContext(r)
+	workspaceID, serviceID, coverageStore, err := h.coverageContext(r)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Not Found", "workspace or service not found")
 		return
@@ -221,7 +241,7 @@ func (h *handler) getCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Not Found", "coverage not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, item)
+	writeJSON(w, http.StatusOK, coverageResponse{item, h.resourcePlan(workspaceID, serviceID, item.PublicID, item.ID)})
 }
 
 func (h *handler) updateCoverage(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +313,10 @@ func (h *handler) updateCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bad Request", "coverage source is unavailable")
 		return
 	}
-	updated, err := h.registry.UpdateCoverage(r.Context(), workspaceID, serviceID, item.ID, store.UpdateCoverageInput{PublicID: req.PublicID, Title: req.Title, Description: req.Description, Enabled: req.Enabled, Public: req.Public, AllowedRoles: req.AllowedRoles, RangeFields: req.RangeFields, Dimensions: coverageDimensions(req.Dimensions), DefaultStyle: req.DefaultStyle, Styles: req.Styles, Resampling: req.Resampling, WCS20CoverageSubtype: req.WCS20CoverageSubtype, TileCacheQuotaBytes: req.TileCacheQuotaBytes})
+	updated, err := h.registry.UpdateCoverage(r.Context(), workspaceID, serviceID, item.ID, store.UpdateCoverageInput{TargetCRS: req.TargetCRS.value, PublicID: req.PublicID, Title: req.Title, Description: req.Description, Enabled: req.Enabled, Public: req.Public, AllowedRoles: req.AllowedRoles, RangeFields: req.RangeFields, Dimensions: coverageDimensions(req.Dimensions), DefaultStyle: req.DefaultStyle, Styles: req.Styles, Resampling: req.Resampling, WCS20CoverageSubtype: req.WCS20CoverageSubtype, TileCacheQuotaBytes: req.TileCacheQuotaBytes})
+	if projectionError(w, err) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, workspace.ErrResourceReferenced) {
 			writeError(w, http.StatusConflict, "Conflict", err.Error())
@@ -306,7 +329,12 @@ func (h *handler) updateCoverage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Internal Error", "failed to update coverage")
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	saved, err := coverageStore.GetCoverage(r.Context(), updated.ID)
+	if err != nil {
+		writeError(w, 500, "Error", "Coverage saved but could not be read.")
+		return
+	}
+	writeJSON(w, http.StatusOK, coverageResponse{saved, updated.Projection})
 }
 
 func coverageDimensions(input []*DimensionInput) []*store.Dimension {

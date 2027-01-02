@@ -6,17 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/airbusgeo/godal"
 	"github.com/tobilg/neoserver/internal/cache"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/tilecache"
+	"github.com/tobilg/neoserver/internal/tilegrid"
 	"github.com/tobilg/neoserver/internal/tiles"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
@@ -41,6 +40,10 @@ type Manager struct {
 }
 
 func NewManager(ctx context.Context, cfg conf.PersistentCacheJobs, tileCfg conf.Tiles, durable tilecache.JobStore, registry *workspace.Registry, engine *tiles.Engine, persistent *tilecache.Manager, memory *cache.Manager) (*Manager, error) {
+	return newManager(ctx, cfg, tileCfg, durable, registry, engine, persistent, memory, true)
+}
+
+func newManager(ctx context.Context, cfg conf.PersistentCacheJobs, tileCfg conf.Tiles, durable tilecache.JobStore, registry *workspace.Registry, engine *tiles.Engine, persistent *tilecache.Manager, memory *cache.Manager, startWorkers bool) (*Manager, error) {
 	if durable == nil || registry == nil || engine == nil || persistent == nil {
 		return nil, errors.New("tile jobs require durable store, workspace registry, tile engine, and persistent cache")
 	}
@@ -58,14 +61,57 @@ func NewManager(ctx context.Context, cfg conf.PersistentCacheJobs, tileCfg conf.
 	}
 	managerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	m := &Manager{cfg: cfg, tileCfg: tileCfg, store: durable, registry: registry, engine: engine, persistent: persistent, memory: memory, ctx: managerCtx, cancel: cancel, notify: make(chan struct{}, 1), renderSlots: make(chan struct{}, cfg.MaxConcurrentRenders), blockedWorkspaces: make(map[string]bool), blockedResources: make(map[string]map[string]bool)}
-	for range cfg.MaxConcurrentJobs {
-		m.wg.Add(1)
-		go m.worker()
+	if startWorkers {
+		for range cfg.MaxConcurrentJobs {
+			m.wg.Add(1)
+			go m.worker()
+		}
 	}
 	return m, nil
 }
 
-func (m *Manager) Create(ctx context.Context, workspaceID, createdBy string, request tilecache.JobRequest) (*tilecache.Job, error) {
+type LevelEstimate struct {
+	Zoom  int   `json:"zoom"`
+	Tiles int64 `json:"tiles"`
+}
+
+type Estimate struct {
+	GridDigest        string          `json:"grid_digest,omitempty"`
+	TransformRevision string          `json:"transform_revision,omitempty"`
+	TotalTiles        int64           `json:"total_tiles"`
+	Levels            []LevelEstimate `json:"levels"`
+	Bounds            [4]float64      `json:"bounds"`
+}
+
+type jobPlan struct {
+	request tilecache.JobRequest
+	windows []tilegrid.Window
+	total   int64
+}
+
+func (m *Manager) Estimate(ctx context.Context, workspaceID string, request tilecache.JobRequest) (Estimate, error) {
+	if request.Operation == "" {
+		request.Operation = tilecache.OperationSeed
+	}
+	plan, err := m.plan(ctx, workspaceID, request)
+	if err != nil {
+		return Estimate{}, err
+	}
+	if plan.request.Bounds == nil {
+		return Estimate{}, errors.New("unbounded truncate has no tile estimate")
+	}
+	result := Estimate{GridDigest: plan.request.GridDigest, TransformRevision: plan.request.TransformRevision, TotalTiles: plan.total, Bounds: plan.request.Bounds.BBox}
+	for _, w := range plan.windows {
+		result.Levels = append(result.Levels, LevelEstimate{Zoom: w.Zoom, Tiles: w.Count()})
+	}
+	return result, nil
+}
+
+func (m *Manager) plan(ctx context.Context, workspaceID string, request tilecache.JobRequest) (*jobPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	request.GridDigest, request.TransformRevision = "", ""
 	if m.lifecycleBlocked(workspaceID, request.ResourceID, request.AllResources) {
 		return nil, errors.New("tile cache lifecycle is quiesced for this resource")
 	}
@@ -102,12 +148,17 @@ func (m *Manager) Create(ctx context.Context, workspaceID, createdBy string, req
 			return nil, errors.New("tile cache lifecycle is quiesced for this resource")
 		}
 	}
+	if request.AllResources {
+		request.ResourceID, request.ResourceKind, request.Generation = "", "", 0
+	}
 	if request.Operation == tilecache.OperationTruncate && request.Bounds == nil {
-		job, err := m.store.CreateTileCacheJob(ctx, tilecache.CreateJobInput{WorkspaceID: workspaceID, Request: request, CreatedBy: createdBy})
-		if err == nil {
-			m.wake()
+		if request.TileMatrixSet != "" {
+			request.GridDigest = tiles.Snapshot(request.TileMatrixSet).Digest()
+			if request.GridDigest == "" {
+				return nil, errors.New("unknown tile matrix set")
+			}
 		}
-		return job, err
+		return &jobPlan{request: request}, nil
 	}
 	if request.AllResources {
 		return nil, errors.New("bounded all-resource truncation is not supported")
@@ -137,18 +188,22 @@ func (m *Manager) Create(ctx context.Context, workspaceID, createdBy string, req
 			request.Format = tiles.MediaTypePNG
 		}
 	}
-	minZoom, maxZoom := m.zoomRange(request)
-	if minZoom < 0 || maxZoom < minZoom || maxZoom > 24 {
-		return nil, errors.New("invalid zoom range")
+	grid, srid, digest, err := tiles.GetTileGrid(request.TileMatrixSet)
+	if err != nil {
+		return nil, err
+	}
+	request.GridDigest = digest
+	minZoom, maxZoom := m.zoomRange(request, grid)
+	if minZoom < m.tileCfg.MinZoom || maxZoom < minZoom || maxZoom > m.tileCfg.MaxZoom {
+		return nil, errors.New("invalid zoom range for configured tile service")
 	}
 	request.MinZoom, request.MaxZoom = intPointer(minZoom), intPointer(maxZoom)
-
-	bounds, err := jobBounds(resource, request.Bounds, request.TileMatrixSet)
+	bounds, err := jobBounds(resource, request.Bounds, srid)
 	if err != nil {
 		return nil, err
 	}
 	request.Bounds = bounds
-	chunks, total, err := buildChunks(request.TileMatrixSet, minZoom, maxZoom, bounds.BBox)
+	windows, total, err := grid.Plan(minZoom, maxZoom, bounds.BBox, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -158,27 +213,128 @@ func (m *Manager) Create(ctx context.Context, workspaceID, createdBy string, req
 	if m.cfg.MaxTilesPerJob > 0 && total > m.cfg.MaxTilesPerJob {
 		return nil, fmt.Errorf("job contains %d tiles, exceeding max_tiles_per_job %d", total, m.cfg.MaxTilesPerJob)
 	}
-	// Resolve one representative key now so invalid format/style combinations
-	// fail synchronously rather than after the job is accepted.
-	first := chunks[0]
-	if _, err := m.engine.ResolveIdentity(tiles.EngineRequest{Workspace: ws, Resource: resource, TileType: request.TileType, MatrixSet: request.TileMatrixSet, Zoom: first.Zoom, Column: first.MinCol, Row: first.MinRow, Format: request.Format, Style: request.Style}); err != nil {
+	if _, err := chunkCount(windows); err != nil {
 		return nil, err
 	}
-	job, err := m.store.CreateTileCacheJob(ctx, tilecache.CreateJobInput{WorkspaceID: workspaceID, Request: request, TotalTiles: total, CreatedBy: createdBy})
+	extent := grid.Bounds()
+	for i := range 2 {
+		bounds.BBox[i] = max(bounds.BBox[i], extent[i])
+		bounds.BBox[i+2] = min(bounds.BBox[i+2], extent[i+2])
+	}
+	// Resolve one representative key now so invalid format/style combinations
+	// fail synchronously rather than after the job is accepted.
+	first := windows[0]
+	request.TransformRevision, err = m.revision(ws, resource, request, first.Zoom, first.MinCol, first.MinRow)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.store.ReplaceTileCacheJobChunks(ctx, job.ID, chunks); err != nil {
-		status, message, now := tilecache.JobFailed, err.Error(), time.Now().UTC()
-		_, _ = m.store.UpdateTileCacheJob(ctx, job.ID, tilecache.JobUpdate{Status: &status, ErrorMessage: &message, CompletedAt: &now})
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	m.wake()
-	return job, nil
+	return &jobPlan{request: request, windows: windows, total: total}, nil
+}
+
+func (m *Manager) Create(ctx context.Context, workspaceID, createdBy string, request tilecache.JobRequest) (*tilecache.Job, error) {
+	plan, err := m.plan(ctx, workspaceID, request)
+	if err != nil {
+		return nil, err
+	}
+	if (request.GridDigest != "" && request.GridDigest != plan.request.GridDigest) || (request.TransformRevision != "" && request.TransformRevision != plan.request.TransformRevision) {
+		return nil, errReplan
+	}
+	request = plan.request
+	chunks, err := materializeChunks(ctx, plan.windows)
+	if err != nil {
+		return nil, err
+	}
+	if m.lifecycleBlocked(workspaceID, request.ResourceID, request.AllResources) {
+		return nil, errors.New("tile cache lifecycle is quiesced for this resource")
+	}
+	job, err := m.store.CreateTileCacheJob(ctx, tilecache.CreateJobInput{WorkspaceID: workspaceID, Request: request, TotalTiles: plan.total, CreatedBy: createdBy, Chunks: chunks})
+	if err == nil {
+		m.wake()
+	}
+	return job, err
+}
+
+var errReplan = errors.New("tile grid, resource or transformation changed; replan the tile cache job")
+
+func jobTileRequest(ws *workspace.Workspace, resource *workspace.PublishedResource, req tilecache.JobRequest, z, x, y int) tiles.EngineRequest {
+	return tiles.EngineRequest{
+		Workspace: ws, Resource: resource, TileType: req.TileType, MatrixSet: req.TileMatrixSet,
+		Grid: tiles.Snapshot(req.TileMatrixSet), GridDigest: req.GridDigest,
+		Zoom: z, Column: x, Row: y, Format: req.Format, Style: req.Style,
+		UseCache: true, Force: req.Operation != tilecache.OperationTruncate,
+	}
+}
+
+// Hash the same effective generation and operation as the serving path.
+// Coordinates vary within the job and are excluded from this revision.
+func (m *Manager) revision(ws *workspace.Workspace, resource *workspace.PublishedResource, req tilecache.JobRequest, z, x, y int) (string, error) {
+	if ws.Settings == nil {
+		return "", errReplan
+	}
+	settings := ws.Settings.OGCTilesAPI.Settings
+	if !contains(settings.TileMatrixSets, req.TileMatrixSet) {
+		return "", errReplan
+	}
+	tile, err := m.engine.PrepareJobTile(jobTileRequest(ws, resource, req, z, x, y))
+	if err != nil {
+		return "", err
+	}
+	if req.Operation != tilecache.OperationTruncate {
+		if !settings.CacheEnabled || (!ws.Settings.OGCTilesAPI.Enabled && !ws.Settings.WMTS.Enabled) {
+			return "", errors.New("tile service or cache disabled")
+		}
+		enabled, formats := settings.MapTiles.Enabled, settings.MapTiles.Formats
+		if req.TileType == "vector" {
+			enabled, formats = settings.VectorTiles.Enabled, settings.VectorTiles.Formats
+			if req.Format != tiles.MediaTypeMVT {
+				return "", errors.New("vector tiles require the MVT format")
+			}
+		}
+		if !enabled || len(formats) > 0 && !contains(formats, tile.Identity().Format) {
+			return "", errors.New("tile format is disabled")
+		}
+	}
+	return tile.Revision(), nil
+}
+
+func (m *Manager) validateRevision(ws *workspace.Workspace, r *workspace.PublishedResource, req tilecache.JobRequest, chunk *tilecache.JobChunk) error {
+	if !req.AllResources {
+		if r == nil {
+			return errReplan
+		}
+		id, gen, kind := resourceIdentity(r)
+		if id != req.ResourceID || gen != req.Generation || kind != req.ResourceKind {
+			return errReplan
+		}
+	}
+	if req.TileMatrixSet != "" {
+		if req.GridDigest == "" {
+			if req.TileMatrixSet != tiles.TMSWebMercatorQuad && req.TileMatrixSet != tiles.TMSWorldCRS84Quad {
+				return errReplan
+			}
+		} else if tiles.Snapshot(req.TileMatrixSet).Digest() != req.GridDigest {
+			return errReplan
+		}
+	}
+	if chunk == nil {
+		return nil
+	}
+	revision, err := m.revision(ws, r, req, chunk.Zoom, chunk.MinCol, chunk.MinRow)
+	if err != nil || (req.TransformRevision != "" && req.TransformRevision != revision) || (req.GridDigest != "" && req.TransformRevision == "") {
+		return errReplan
+	}
+	return nil
 }
 
 func (m *Manager) Get(ctx context.Context, id string) (*tilecache.Job, error) {
 	return m.store.GetTileCacheJob(ctx, id)
+}
+
+func (m *Manager) ActiveGridJobs(ctx context.Context, grid string) ([]string, error) {
+	return m.store.ActiveGridJobs(ctx, grid)
 }
 
 func (m *Manager) List(ctx context.Context, workspaceID string, limit int) ([]*tilecache.Job, error) {
@@ -307,7 +463,7 @@ func (m *Manager) run(job *tilecache.Job) {
 	if !job.Request.AllResources {
 		resource = resolveResource(ws, firstNonEmpty(job.Request.ResourceID, job.Request.Resource))
 		if resource == nil {
-			m.finishFailed(job, "resource no longer exists")
+			m.finishFailed(job, "resource no longer exists; replan the tile cache job")
 			return
 		}
 	}
@@ -320,10 +476,37 @@ func (m *Manager) run(job *tilecache.Job) {
 		m.finishFailed(job, "job has no durable tile chunks")
 		return
 	}
+	if m.cancelRequested(job.ID) {
+		status, now := tilecache.JobCancelled, time.Now().UTC()
+		_, _ = m.store.UpdateTileCacheJob(m.ctx, job.ID, tilecache.JobUpdate{Status: &status, CompletedAt: &now})
+		return
+	}
+	if (m.cfg.MaxTilesPerJob > 0 && job.TotalTiles > m.cfg.MaxTilesPerJob) || len(chunks) > maxJobChunks {
+		m.finishFailed(job, "job exceeds current tile or chunk limit; replan the tile cache job")
+		return
+	}
+	var first *tilecache.JobChunk
+	if len(chunks) > 0 {
+		first = &chunks[0]
+	}
+	if err := m.validateRevision(ws, resource, job.Request, first); err != nil {
+		m.finishFailed(job, err.Error())
+		return
+	}
+	if first != nil && job.Request.TransformRevision == "" {
+		// Pre-revision built-in jobs may resume, but still pin this run to
+		// one revision across all chunks.
+		job.Request.TransformRevision, err = m.revision(ws, resource, job.Request, first.Zoom, first.MinCol, first.MinRow)
+		if err != nil {
+			m.finishFailed(job, errReplan.Error())
+			return
+		}
+	}
 	if job.Request.Operation == tilecache.OperationTruncate && job.Request.Bounds == nil && len(chunks) == 0 {
-		selector := tilecache.Selector{WorkspaceID: job.WorkspaceID}
+		selector := tilecache.Selector{WorkspaceID: job.WorkspaceID, GridDigest: job.Request.GridDigest}
 		if resource != nil {
 			selector.ResourceID = job.Request.ResourceID
+			selector.Generation = max(1, job.Request.Generation)
 		}
 		selector.TileType, selector.MatrixSet, selector.Format = job.Request.TileType, job.Request.TileMatrixSet, job.Request.Format
 		selector.MinZoom, selector.MaxZoom = job.Request.MinZoom, job.Request.MaxZoom
@@ -356,11 +539,14 @@ func (m *Manager) run(job *tilecache.Job) {
 		go func() {
 			defer workers.Done()
 			for chunk := range queue {
-				m.runChunk(state, ws, resource, &chunk)
+				m.runChunk(state, &chunk)
 			}
 		}()
 	}
 	for _, chunk := range chunks {
+		if state.quotaExceeded.Load() || state.checkpointFailed.Load() || state.stale.Load() || state.cancelled.Load() || state.interrupted.Load() {
+			break
+		}
 		if chunk.Status == "succeeded" {
 			continue
 		}
@@ -386,23 +572,34 @@ func (m *Manager) run(job *tilecache.Job) {
 	}
 	status := tilecache.JobSucceeded
 	message := ""
-	if state.failed.Load() > 0 {
+	if state.checkpointFailed.Load() {
+		m.finishFailed(job, "could not save tile progress; replan the tile cache job")
+		return
+	}
+	if state.quotaExceeded.Load() {
+		status, message = tilecache.JobFailed, tiles.ErrTileQuota.Error()
+	} else if state.stale.Load() {
+		status, message = tilecache.JobFailed, errReplan.Error()
+	} else if job.FailedTiles+state.failed.Load() > 0 {
 		status, message = tilecache.JobFailed, "one or more tiles failed"
 	}
 	_, _ = m.store.UpdateTileCacheJob(context.WithoutCancel(m.ctx), job.ID, state.update(status, message, &now))
 }
 
 type jobState struct {
-	job          *tilecache.Job
-	processed    atomic.Int64
-	succeeded    atomic.Int64
-	skipped      atomic.Int64
-	failed       atomic.Int64
-	bytesWritten atomic.Int64
-	bytesDeleted atomic.Int64
-	cancelled    atomic.Bool
-	interrupted  atomic.Bool
-	updateMu     sync.Mutex
+	job              *tilecache.Job
+	processed        atomic.Int64
+	succeeded        atomic.Int64
+	skipped          atomic.Int64
+	failed           atomic.Int64
+	bytesWritten     atomic.Int64
+	bytesDeleted     atomic.Int64
+	cancelled        atomic.Bool
+	stale            atomic.Bool
+	checkpointFailed atomic.Bool
+	quotaExceeded    atomic.Bool
+	interrupted      atomic.Bool
+	updateMu         sync.Mutex
 }
 
 func (s *jobState) update(status tilecache.JobStatus, message string, completed *time.Time) tilecache.JobUpdate {
@@ -415,7 +612,25 @@ func (s *jobState) update(status tilecache.JobStatus, message string, completed 
 	return tilecache.JobUpdate{Status: &status, ProcessedTiles: &processed, SucceededTiles: &succeeded, SkippedTiles: &skipped, FailedTiles: &failed, BytesWritten: &bytesWritten, BytesDeleted: &bytesDeleted, ErrorMessage: &message, CompletedAt: completed}
 }
 
-func (m *Manager) runChunk(state *jobState, ws *workspace.Workspace, resource *workspace.PublishedResource, chunk *tilecache.JobChunk) {
+func (m *Manager) runChunk(state *jobState, chunk *tilecache.JobChunk) {
+	if m.ctx.Err() != nil {
+		state.interrupted.Store(true)
+		return
+	}
+	if state.quotaExceeded.Load() || state.checkpointFailed.Load() || state.cancelled.Load() || state.stale.Load() {
+		return
+	}
+	ws, release, ok := m.registry.AcquireByID(state.job.WorkspaceID)
+	defer release()
+	if !ok {
+		state.stale.Store(true)
+		return
+	}
+	resource := resolveResource(ws, state.job.Request.ResourceID)
+	if m.validateRevision(ws, resource, state.job.Request, chunk) != nil {
+		state.stale.Store(true)
+		return
+	}
 	chunk.Status = "running"
 	_ = m.store.UpdateTileCacheJobChunk(m.ctx, *chunk)
 	width := int64(chunk.MaxCol - chunk.MinCol + 1)
@@ -425,6 +640,9 @@ func (m *Manager) runChunk(state *jobState, ws *workspace.Workspace, resource *w
 			state.interrupted.Store(true)
 			chunk.Status = "queued"
 			_ = m.store.UpdateTileCacheJobChunk(context.WithoutCancel(m.ctx), *chunk)
+			return
+		}
+		if state.quotaExceeded.Load() || state.checkpointFailed.Load() || state.stale.Load() {
 			return
 		}
 		if m.cancelRequested(state.job.ID) {
@@ -437,6 +655,25 @@ func (m *Manager) runChunk(state *jobState, ws *workspace.Workspace, resource *w
 		column := chunk.MinCol + int(offset%width)
 		row := chunk.MinRow + int(offset/width)
 		bytes, skipped, err := m.processTile(ws, resource, state.job.Request, chunk.Zoom, column, row)
+		if m.ctx.Err() != nil {
+			state.interrupted.Store(true)
+			chunk.Status = "queued"
+			_ = m.store.UpdateTileCacheJobChunk(context.WithoutCancel(m.ctx), *chunk)
+			return
+		}
+		if errors.Is(err, tiles.ErrTileQuota) {
+			state.quotaExceeded.Store(true)
+			chunk.Status, chunk.LastError = "failed", err.Error()
+			_ = m.store.UpdateTileCacheJobChunk(m.ctx, *chunk)
+			return
+		}
+		if errors.Is(err, errReplan) {
+			state.stale.Store(true)
+			chunk.Status, chunk.LastError = "failed", errReplan.Error()
+			_ = m.store.UpdateTileCacheJobChunk(m.ctx, *chunk)
+			return
+		}
+		state.updateMu.Lock()
 		chunk.NextOffset++
 		state.processed.Add(1)
 		if err != nil {
@@ -453,30 +690,40 @@ func (m *Manager) runChunk(state *jobState, ws *workspace.Workspace, resource *w
 				state.bytesWritten.Add(bytes)
 			}
 		}
-		_ = m.store.UpdateTileCacheJobChunk(context.WithoutCancel(m.ctx), *chunk)
-		state.updateMu.Lock()
-		status := tilecache.JobRunning
-		_, _ = m.store.UpdateTileCacheJob(context.WithoutCancel(m.ctx), state.job.ID, state.update(status, "", nil))
+		if chunk.NextOffset == total {
+			chunk.Status = "succeeded"
+		}
+		update := state.update(tilecache.JobRunning, "", nil)
+		update.Chunk = chunk
+		_, saveErr := m.store.UpdateTileCacheJob(context.WithoutCancel(m.ctx), state.job.ID, update)
 		state.updateMu.Unlock()
+		if saveErr != nil {
+			state.checkpointFailed.Store(true)
+			return
+		}
 	}
-	chunk.Status = "succeeded"
-	_ = m.store.UpdateTileCacheJobChunk(context.WithoutCancel(m.ctx), *chunk)
 }
 
 func (m *Manager) processTile(ws *workspace.Workspace, resource *workspace.PublishedResource, request tilecache.JobRequest, zoom, column, row int) (int64, bool, error) {
-	engineRequest := tiles.EngineRequest{Workspace: ws, Resource: resource, TileType: request.TileType, MatrixSet: request.TileMatrixSet, Zoom: zoom, Column: column, Row: row, Format: request.Format, Style: request.Style, UseCache: true, Force: true}
-	identity, err := m.engine.ResolveIdentity(engineRequest)
-	if err != nil {
-		return 0, false, err
+	tile, err := m.engine.PrepareJobTile(jobTileRequest(ws, resource, request, zoom, column, row))
+	if err != nil || (request.TransformRevision != "" && tile.Revision() != request.TransformRevision) {
+		return 0, false, errReplan
 	}
+	identity := tile.Identity()
 	if request.Operation == tilecache.OperationSeed {
 		exists, err := m.persistent.Exists(m.ctx, identity)
+		if tile.Check() != nil {
+			return 0, false, errReplan
+		}
 		if err != nil || exists {
 			return 0, exists, err
 		}
 	}
 	if request.Operation == tilecache.OperationTruncate {
 		result, err := m.persistent.DeleteIdentity(m.ctx, identity)
+		if tile.Check() != nil {
+			return 0, false, errReplan
+		}
 		return result.Bytes, result.Entries == 0, err
 	}
 	var lastErr error
@@ -486,8 +733,11 @@ func (m *Manager) processTile(ws *workspace.Workspace, resource *workspace.Publi
 		case <-m.ctx.Done():
 			return 0, false, m.ctx.Err()
 		}
-		result, renderErr := m.engine.Fetch(m.ctx, engineRequest)
+		result, renderErr := tile.Fetch(m.ctx)
 		<-m.renderSlots
+		if tile.Check() != nil {
+			return 0, false, errReplan
+		}
 		if renderErr == nil {
 			exists, existsErr := m.persistent.Exists(m.ctx, identity)
 			if existsErr == nil && exists {
@@ -498,6 +748,9 @@ func (m *Manager) processTile(ws *workspace.Workspace, resource *workspace.Publi
 			} else {
 				renderErr = errors.New("tile was not persisted; check cache quotas")
 			}
+		}
+		if errors.Is(renderErr, tiles.ErrTileQuota) || errors.Is(renderErr, tilecache.ErrOwnershipLost) {
+			return 0, false, renderErr
 		}
 		lastErr = renderErr
 	}
@@ -521,8 +774,16 @@ func (m *Manager) wake() {
 	}
 }
 
-func (m *Manager) zoomRange(request tilecache.JobRequest) (int, int) {
-	minimum, maximum := m.tileCfg.MinZoom, m.tileCfg.MaxZoom
+// Implicit endpoints follow the available levels inside server limits.
+// Explicit endpoints are validated by Grid.Plan and never rounded.
+func (m *Manager) zoomRange(request tilecache.JobRequest, grid *tilegrid.Grid) (int, int) {
+	minimum, maximum := tilegrid.MaxZoom+1, -1
+	for _, z := range grid.Levels() {
+		if z >= m.tileCfg.MinZoom && z <= m.tileCfg.MaxZoom {
+			minimum = min(minimum, z)
+			maximum = max(maximum, z)
+		}
+	}
 	if request.MinZoom != nil {
 		minimum = *request.MinZoom
 	}
@@ -558,18 +819,14 @@ func resourceIdentity(resource *workspace.PublishedResource) (string, int64, str
 	return "", 0, ""
 }
 
-func jobBounds(resource *workspace.PublishedResource, requested *tilecache.Bounds, matrixSet string) (*tilecache.Bounds, error) {
-	targetSRID := tiles.GetTMSSRID(matrixSet)
-	if targetSRID == 0 {
-		return nil, errors.New("unknown tile matrix set")
-	}
+func jobBounds(resource *workspace.PublishedResource, requested *tilecache.Bounds, targetSRID int) (*tilecache.Bounds, error) {
 	var bbox [4]float64
 	var sourceSRID int
 	if requested != nil {
 		bbox = requested.BBox
 		sourceSRID = parseSRID(requested.CRS)
 		if sourceSRID == 0 {
-			return nil, errors.New("bounds CRS must be EPSG:4326 or EPSG:3857")
+			return nil, errors.New("bounds CRS must be a recognized horizontal CRS")
 		}
 	} else {
 		var extent *store.SpatialExtent
@@ -585,133 +842,73 @@ func jobBounds(resource *workspace.PublishedResource, requested *tilecache.Bound
 		}
 		bbox, sourceSRID = [4]float64{extent.MinX, extent.MinY, extent.MaxX, extent.MaxY}, extent.SRID
 	}
-	if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
+	if requested != nil && (bbox[0] >= bbox[2] || bbox[1] >= bbox[3]) {
 		return nil, errors.New("bounds must have increasing coordinates")
 	}
 	transformed, err := transformBounds(bbox, sourceSRID, targetSRID)
 	if err != nil {
 		return nil, err
 	}
+	// A point or line data extent still occupies a tile. Include both
+	// sides of a boundary conservatively for a zero-width native extent.
+	if requested == nil {
+		for i := range 2 {
+			if transformed[i] == transformed[i+2] {
+				transformed[i] = math.Nextafter(transformed[i], math.Inf(-1))
+				transformed[i+2] = math.Nextafter(transformed[i+2], math.Inf(1))
+			}
+		}
+	}
 	return &tilecache.Bounds{BBox: transformed, CRS: fmt.Sprintf("EPSG:%d", targetSRID)}, nil
 }
 
 func transformBounds(bbox [4]float64, source, target int) ([4]float64, error) {
-	if source == target {
-		return bbox, nil
-	}
-	if source == 4326 && target == 3857 {
-		minX, minY := lonLatToMercator(bbox[0], bbox[1])
-		maxX, maxY := lonLatToMercator(bbox[2], bbox[3])
-		return [4]float64{minX, minY, maxX, maxY}, nil
-	}
-	if source == 3857 && target == 4326 {
-		minX, minY := mercatorToLonLat(bbox[0], bbox[1])
-		maxX, maxY := mercatorToLonLat(bbox[2], bbox[3])
-		return [4]float64{minX, minY, maxX, maxY}, nil
-	}
-	if source <= 0 || target <= 0 {
-		return [4]float64{}, errors.New("bounds transformation requires valid EPSG codes")
-	}
-	sourceRef, err := godal.NewSpatialRefFromEPSG(source)
-	if err != nil {
-		return [4]float64{}, fmt.Errorf("open source EPSG:%d: %w", source, err)
-	}
-	defer sourceRef.Close()
-	targetRef, err := godal.NewSpatialRefFromEPSG(target)
-	if err != nil {
-		return [4]float64{}, fmt.Errorf("open target EPSG:%d: %w", target, err)
-	}
-	defer targetRef.Close()
-	transform, err := godal.NewTransform(sourceRef, targetRef)
-	if err != nil {
-		return [4]float64{}, fmt.Errorf("create bounds transformation: %w", err)
-	}
-	defer transform.Close()
-
-	// Densify all four edges so the transformed envelope also covers curved
-	// projected bounds instead of considering only their corners.
-	const segments = 16
-	xs, ys := make([]float64, 0, (segments+1)*4), make([]float64, 0, (segments+1)*4)
-	for index := 0; index <= segments; index++ {
-		ratio := float64(index) / segments
-		x := bbox[0] + ratio*(bbox[2]-bbox[0])
-		y := bbox[1] + ratio*(bbox[3]-bbox[1])
-		xs = append(xs, x, x, bbox[0], bbox[2])
-		ys = append(ys, bbox[1], bbox[3], y, y)
-	}
-	success := make([]bool, len(xs))
-	if err := transform.TransformEx(xs, ys, nil, success); err != nil {
-		return [4]float64{}, fmt.Errorf("transform bounds: %w", err)
-	}
-	result := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
-	for index, ok := range success {
-		if !ok || math.IsNaN(xs[index]) || math.IsNaN(ys[index]) || math.IsInf(xs[index], 0) || math.IsInf(ys[index], 0) {
-			return [4]float64{}, fmt.Errorf("cannot transform bounds from EPSG:%d to EPSG:%d", source, target)
-		}
-		result[0], result[1] = math.Min(result[0], xs[index]), math.Min(result[1], ys[index])
-		result[2], result[3] = math.Max(result[2], xs[index]), math.Max(result[3], ys[index])
-	}
-	return result, nil
+	return crs.TransformBounds(bbox, source, target)
 }
 
-func lonLatToMercator(lon, lat float64) (float64, float64) {
-	lat = min(85.0511287798066, max(-85.0511287798066, lat))
-	return lon * tiles.WebMercatorOriginY / 180, math.Log(math.Tan((90+lat)*math.Pi/360)) * tiles.WebMercatorOriginY / math.Pi
+func parseSRID(value string) int { return crs.MustParse(value) }
+
+// Cap durable planning memory even when an operator configures a very
+// large tile limit. Each descriptor covers at most 1024 tiles.
+const maxJobChunks = 65536
+
+func chunkShape(w tilegrid.Window) (int, int) {
+	width := min(32, w.MaxCol-w.MinCol+1)
+	return width, 1024 / width
 }
 
-func mercatorToLonLat(x, y float64) (float64, float64) {
-	return x / tiles.WebMercatorOriginY * 180, (2*math.Atan(math.Exp(y/tiles.WebMercatorOriginY*math.Pi)) - math.Pi/2) * 180 / math.Pi
-}
-
-func buildChunks(matrixSet string, minZoom, maxZoom int, requested [4]float64) ([]tilecache.JobChunk, int64, error) {
-	definition, err := tiles.GetTileMatrixSetDefinition(matrixSet)
-	if err != nil {
-		return nil, 0, err
-	}
-	world := definition.BoundingBox
-	bbox := [4]float64{max(requested[0], world.LowerCorner[0]), max(requested[1], world.LowerCorner[1]), min(requested[2], world.UpperCorner[0]), min(requested[3], world.UpperCorner[1])}
-	if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
-		return nil, 0, nil
-	}
-	var chunks []tilecache.JobChunk
+func chunkCount(windows []tilegrid.Window) (int, error) {
 	var total int64
-	for zoom := minZoom; zoom <= maxZoom; zoom++ {
-		matrix := definition.TileMatrices[zoom]
-		spanX, spanY := matrix.CellSize*float64(matrix.TileWidth), matrix.CellSize*float64(matrix.TileHeight)
-		minCol := int(math.Floor((bbox[0] - matrix.PointOfOrigin[0]) / spanX))
-		maxCol := int(math.Floor((math.Nextafter(bbox[2], math.Inf(-1)) - matrix.PointOfOrigin[0]) / spanX))
-		minRow := int(math.Floor((matrix.PointOfOrigin[1] - bbox[3]) / spanY))
-		maxRow := int(math.Floor((matrix.PointOfOrigin[1] - math.Nextafter(bbox[1], math.Inf(1))) / spanY))
-		minCol, maxCol = max(0, minCol), min(matrix.MatrixWidth-1, maxCol)
-		minRow, maxRow = max(0, minRow), min(matrix.MatrixHeight-1, maxRow)
-		if minCol > maxCol || minRow > maxRow {
-			continue
+	for _, w := range windows {
+		dx, dy := chunkShape(w)
+		cols := 1 + (w.MaxCol-w.MinCol)/dx
+		rows := 1 + (w.MaxRow-w.MinRow)/dy
+		if int64(cols)*int64(rows) > maxJobChunks-total {
+			return 0, fmt.Errorf("job exceeds %d chunks; narrow bounds or zoom range", maxJobChunks)
 		}
-		width, height := maxCol-minCol+1, maxRow-minRow+1
-		total += int64(width) * int64(height)
-		columnBlock := min(width, 32)
-		rowBlock := max(1, 1024/columnBlock)
-		for row := minRow; row <= maxRow; row += rowBlock {
-			for column := minCol; column <= maxCol; column += columnBlock {
-				chunks = append(chunks, tilecache.JobChunk{Zoom: zoom, MinCol: column, MaxCol: min(maxCol, column+columnBlock-1), MinRow: row, MaxRow: min(maxRow, row+rowBlock-1), Status: "queued"})
+		total += int64(cols) * int64(rows)
+	}
+	return int(total), nil
+}
+
+func materializeChunks(ctx context.Context, windows []tilegrid.Window) ([]tilecache.JobChunk, error) {
+	count, err := chunkCount(windows)
+	if err != nil {
+		return nil, err
+	}
+	chunks := make([]tilecache.JobChunk, 0, count)
+	for _, w := range windows {
+		dx, dy := chunkShape(w)
+		for y := w.MinRow; y <= w.MaxRow; y += dy {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			for x := w.MinCol; x <= w.MaxCol; x += dx {
+				chunks = append(chunks, tilecache.JobChunk{Zoom: w.Zoom, MinCol: x, MaxCol: min(w.MaxCol, x+dx-1), MinRow: y, MaxRow: min(w.MaxRow, y+dy-1), Status: "queued"})
 			}
 		}
 	}
-	return chunks, total, nil
-}
-
-func parseSRID(value string) int {
-	value = strings.TrimSpace(strings.ToUpper(value))
-	if strings.Contains(value, "CRS84") {
-		return 4326
-	}
-	parts := strings.FieldsFunc(value, func(r rune) bool { return r == ':' || r == '/' })
-	for index := len(parts) - 1; index >= 0; index-- {
-		if number, err := strconv.Atoi(parts[index]); err == nil {
-			return number
-		}
-	}
-	return 0
+	return chunks, nil
 }
 
 func contains(values []string, target string) bool {

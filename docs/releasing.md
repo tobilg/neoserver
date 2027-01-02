@@ -10,7 +10,7 @@ Native builds require GDAL and a matching C/C++ runtime; they are not portable
 standalone binaries. macOS arm64 is a development/test platform. Other OS/CPU
 targets are not release-certified until their native and container suites run.
 
-`make release-build VERSION=v0.5.0` requires the real console build and stamps
+`make release-build VERSION=v0.6.0` requires the real console build and stamps
 the native binary. Container builds accept `VERSION` and `COMMIT` build args.
 `neoserver version`, console config and image labels expose release identity.
 
@@ -18,7 +18,7 @@ A release build takes its version from those flags, so the literals in the tree
 are what an unstamped development build reports. Keep them in step with:
 
 ```sh
-make set-version VERSION=v0.5.0   # rewrites the literals, then regenerates openapi.json
+make set-version VERSION=v0.6.0   # rewrites the literals, then regenerates openapi.json
 make check-version                # what CI enforces
 ```
 
@@ -137,9 +137,9 @@ the complete backed-up data into the named volume and preserve UID/GID 65532.
 Do not merge a live old catalog into a newly initialized one. Test restore in a
 separate volume and keep the backup until the upgraded service is verified.
 
-Each state database records its schema version. The catalog is at 28,
+Each state database records its schema version. The catalog is at 29,
 the persistent-cache and STAC databases at 2, and the mosaic index and audit
-log at 1. Catalogs at schemas 25 through 27 upgrade transactionally to 28.
+log at 1. Catalogs at schemas 25 through 28 upgrade transactionally to 29.
 A database older than its released baseline
 is refused, and so is one newer than the binary, including by `serve` and the
 administration commands. A future schema change adds an upgrade step from the

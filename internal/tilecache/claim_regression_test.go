@@ -10,7 +10,7 @@ func TestClaimFindsOldQueuedWorkBeyondHistoryLimit(t *testing.T) {
 	m := newTestManager(t, t.TempDir(), 1<<20)
 	defer m.Close()
 	ctx := context.Background()
-	old, err := m.JobStore().CreateTileCacheJob(ctx, CreateJobInput{WorkspaceID: "workspace", Request: JobRequest{Operation: OperationSeed}})
+	old, err := m.JobStore().CreateTileCacheJob(ctx, CreateJobInput{WorkspaceID: "workspace", Request: JobRequest{Operation: OperationSeed, TileMatrixSet: "Regional"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +26,9 @@ func TestClaimFindsOldQueuedWorkBeyondHistoryLimit(t *testing.T) {
 		if job.ID == old.ID {
 			t.Fatal("fixture does not exercise pagination boundary")
 		}
+	}
+	if ids, err := m.JobStore().ActiveGridJobs(ctx, "Regional"); err != nil || len(ids) != 1 || ids[0] != old.ID {
+		t.Fatal(ids, err)
 	}
 	var wg sync.WaitGroup
 	claims := make(chan *Job, 8)

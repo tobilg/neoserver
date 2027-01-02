@@ -40,17 +40,17 @@ func TestWhereAndLimitClauses(t *testing.T) {
 
 func TestDuckDBBBoxPredicate(t *testing.T) {
 	bbox := &BBox{MinX: 1, MinY: 2, MaxX: 3, MaxY: 4}
-	predicate, args, next := DuckDBBBoxPredicate("t.geom", 0, 0, 3, bbox)
-	if strings.Contains(predicate, "ST_Transform") || next != 7 || len(args) != 4 || !strings.Contains(predicate, "$3, $4, $5, $6") {
+	predicate, args, next, err := DuckDBBBoxPredicate("t.geom", 0, 0, 3, bbox)
+	if err != nil || strings.Contains(predicate, "ST_Transform") || next != 7 || len(args) != 4 || !strings.Contains(predicate, "$3, $4, $5, $6") {
 		t.Fatalf("unknown source SRID must not transform: %s %v %d", predicate, args, next)
 	}
-	predicate, _, _ = DuckDBBBoxPredicate("t.geom", 3857, 4326, 1, bbox)
-	if !strings.Contains(predicate, "'EPSG:4326', 'EPSG:3857'") {
+	predicate, _, _, err = DuckDBBBoxPredicate("t.geom", 3857, 4326, 1, bbox)
+	if err != nil || !strings.Contains(predicate, "'EPSG:4326', 'EPSG:3857'") {
 		t.Fatalf("expected a transform into the source CRS: %s", predicate)
 	}
 	// An antimeridian-crossing box becomes two bound envelopes.
-	predicate, args, next = DuckDBBBoxPredicate("t.geom", 4326, 4326, 1, &BBox{MinX: 170, MinY: -10, MaxX: -170, MaxY: 10})
-	if strings.Count(predicate, "ST_Intersects") != 2 || len(args) != 8 || next != 9 {
+	predicate, args, next, err = DuckDBBBoxPredicate("t.geom", 4326, 4326, 1, &BBox{MinX: 170, MinY: -10, MaxX: -170, MaxY: 10})
+	if err != nil || strings.Count(predicate, "ST_Intersects") != 2 || len(args) != 8 || next != 9 {
 		t.Fatalf("antimeridian split: %s %v %d", predicate, args, next)
 	}
 }

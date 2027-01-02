@@ -380,3 +380,14 @@ func TestConvertFESLikePattern(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectedBBoxDensified(t *testing.T) {
+	node := BBox("geom", 6, 50, 12, 51, 4326)
+	for _, dialect := range []SQLDialect{DialectDuckDB, DialectPostgreSQL} {
+		c := NewSQLCompiler(SQLOptions{Dialect: dialect, SourceSRID: 25832})
+		_, args, _, err := c.Compile(node)
+		if err != nil || len(args) != 1 || !strings.Contains(args[0].(string), ",9 50,") {
+			t.Fatalf("expected densified boundary, got %v", err)
+		}
+	}
+}

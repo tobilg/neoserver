@@ -15,7 +15,7 @@ import (
 	"github.com/tobilg/neoserver/internal/workspace"
 )
 
-func (e *Engine) generateCoverageMapTile(ctx context.Context, ws *workspace.Workspace, resource *workspace.PublishedResource, tms string, z, x, y int, format TileFormat, styleName, timeValue, elevationValue string) ([]byte, error) {
+func (e *Engine) generateCoverageMapTile(ctx context.Context, ws *workspace.Workspace, resource *workspace.PublishedResource, tmsDef *TileMatrixSetDefinition, z, x, y int, format TileFormat, styleName, timeValue, elevationValue string) ([]byte, error) {
 	coverage, service := resource.Coverage, resource.Service
 	source, ok := service.CoverageSource.(datasource.CoverageRenderDataSource)
 	if coverage == nil || !ok {
@@ -29,14 +29,11 @@ func (e *Engine) generateCoverageMapTile(ctx context.Context, ws *workspace.Work
 	if err != nil {
 		return nil, err
 	}
-	tmsDef, err := GetTileMatrixSetDefinition(tms)
-	if err != nil {
-		return nil, err
+	matrix := matrixForZoom(tmsDef, z)
+	if matrix == nil {
+		return nil, fmt.Errorf("unknown tile matrix %d", z)
 	}
-	scale := 0.0
-	if z >= 0 && z < len(tmsDef.TileMatrices) {
-		scale = tmsDef.TileMatrices[z].ScaleDenominator
-	}
+	scale := matrix.ScaleDenominator
 	var styles []*sld.RasterStyle
 	processName := ""
 	if style != nil && style.Transformation != nil {
@@ -64,11 +61,11 @@ func (e *Engine) generateCoverageMapTile(ctx context.Context, ws *workspace.Work
 			styles = []*sld.RasterStyle{nil}
 		}
 	}
-	bounds, err := TileBBox(tms, z, x, y)
+	bounds, err := tmsDef.bounds(z, x, y)
 	if err != nil {
 		return nil, err
 	}
-	transform := renderer.NewTransform(query.BBox{MinX: bounds.MinX, MinY: bounds.MinY, MaxX: bounds.MaxX, MaxY: bounds.MaxY}, 256, 256)
+	transform := renderer.NewGridTransform(query.BBox{MinX: bounds.MinX, MinY: bounds.MinY, MaxX: bounds.MaxX, MaxY: bounds.MaxY}, 256, 256, scale)
 	canvas := renderer.NewMapRenderer(transform, true, nil)
 	for _, dimension := range coverage.Dimensions {
 		if dimension == nil {
@@ -102,7 +99,7 @@ func (e *Engine) generateCoverageMapTile(ctx context.Context, ws *workspace.Work
 		if rasterStyle != nil && rasterStyle.ColorMap != nil && (rasterStyle.ColorMap.Type == "values" || rasterStyle.ColorMap.Type == "intervals") {
 			resampling = "nearest"
 		}
-		grid, err := source.RenderCoverage(ctx, coverage.SourceCoverage, datasource.CoverageRenderRequest{TargetCRS: fmt.Sprintf("EPSG:%d", GetTMSSRID(tms)), BBox: [4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, Width: 256, Height: 256, Bands: bands, Resampling: resampling, Time: timeValue, Elevation: elevationValue})
+		grid, err := source.RenderCoverage(ctx, coverage.SourceCoverage, datasource.CoverageRenderRequest{TargetCRS: fmt.Sprintf("EPSG:%d", tmsDef.srid), BBox: [4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, Width: 256, Height: 256, Bands: bands, Resampling: resampling, Time: timeValue, Elevation: elevationValue})
 		if err != nil {
 			return nil, err
 		}

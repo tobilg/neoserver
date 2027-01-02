@@ -93,8 +93,8 @@ func newJobTestEnv(t *testing.T, cacheEnabled bool, tune ...func(*conf.Persisten
 	for _, apply := range tune {
 		apply(&jobCfg)
 	}
-	manager, err := NewManager(ctx, jobCfg,
-		cfg.Tiles, persistent.JobStore(), registry, engine, persistent, memory)
+	manager, err := newManager(ctx, jobCfg,
+		cfg.Tiles, persistent.JobStore(), registry, engine, persistent, memory, jobCfg.MaxConcurrentJobs > 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,10 @@ func checkPublication(ctx context.Context, tx *sql.Tx, ws string, name publicati
 }
 
 func (s *DuckDBStore) execPublicationMutation(ctx context.Context, name *publicationName, selector string, owner any, query string, args ...any) (sql.Result, error) {
+	return s.execCheckedPublicationMutation(ctx, 0, name, selector, owner, query, args...)
+}
+
+func (s *DuckDBStore) execCheckedPublicationMutation(ctx context.Context, expected int64, name *publicationName, selector string, owner any, query string, args ...any) (sql.Result, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -62,6 +66,15 @@ func (s *DuckDBStore) execPublicationMutation(ctx context.Context, name *publica
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+	if expected != 0 {
+		var revision int64
+		if err = tx.QueryRowContext(ctx, "SELECT capabilities_revision FROM workspaces WHERE id=?", workspaceID).Scan(&revision); err != nil {
+			return nil, err
+		}
+		if revision != expected {
+			return nil, ErrProjectionConflict
 		}
 	}
 	if name != nil {

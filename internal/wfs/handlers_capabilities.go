@@ -39,7 +39,7 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 	// Try to get from cache first. The advertised feature types are filtered by
 	// the caller's per-layer read access, so the cache key must include the role.
 	role := workspaceRole(r, ws.ID)
-	cacheKey := cache.WFSCapabilitiesKey(ws.ID) + "|role=" + role + "|version=" + responseVersion
+	cacheKey := cache.WFSCapabilitiesKey(ws.ID) + "|role=" + role + "|version=" + responseVersion + fmt.Sprintf("|revision=%d", ws.CapabilitiesRevision())
 	cacheFill := h.cache.BeginFill(cache.CacheTypeCapabilities, cacheKey)
 	if h.cache != nil {
 		if cached, ok := h.cache.GetCapabilities(cacheKey); ok {
@@ -200,14 +200,20 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 
 	// Add feature types from workspace layers (only those the caller may read)
 	for _, layer := range ws.VisibleLayers(role) {
+		primary, other, err := featureTypeCRSs(layer, h.cfg.WFS.DefaultSRS)
+		if err != nil {
+			continue
+		}
 		fmt.Fprintf(&buf, `    <wfs:FeatureType>
       <wfs:Name>%s</wfs:Name>
       <wfs:Title>%s</wfs:Title>
       <wfs:Abstract>%s</wfs:Abstract>
       <wfs:DefaultCRS>%s</wfs:DefaultCRS>
-      <wfs:OtherCRS>urn:ogc:def:crs:EPSG::3857</wfs:OtherCRS>
-    </wfs:FeatureType>
-`, escapeXML(publishedFeatureTypeName(layer.PublicID, h.cfg.WFS.AppNamespacePrefix)), escapeXML(layer.Title), escapeXML(layer.Description), escapeXML(h.cfg.WFS.DefaultSRS))
+`, escapeXML(publishedFeatureTypeName(layer.PublicID, h.cfg.WFS.AppNamespacePrefix)), escapeXML(layer.Title), escapeXML(layer.Description), escapeXML(primary))
+		for _, value := range other {
+			fmt.Fprintf(&buf, "      <wfs:OtherCRS>%s</wfs:OtherCRS>\n", escapeXML(value))
+		}
+		buf.WriteString("    </wfs:FeatureType>\n")
 	}
 
 	fmt.Fprintf(&buf, `  </wfs:FeatureTypeList>

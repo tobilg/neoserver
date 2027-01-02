@@ -522,6 +522,10 @@ func (p *parser) parseGeomExpr() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	wkt, err = DensifyWKT(wkt, p.opt.FilterSRID, p.opt.SourceSRID)
+	if err != nil {
+		return "", err
+	}
 	ewkt := fmt.Sprintf("SRID=%d;%s", p.opt.FilterSRID, wkt)
 	ph := p.addArg(ewkt)
 	sql := ph + "::geometry"

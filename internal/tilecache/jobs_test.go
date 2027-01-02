@@ -144,3 +144,47 @@ func TestConcurrentTileAndJobWritesAreSerialized(t *testing.T) {
 		t.Fatalf("entry count = %d, want 20", stats.Global.EntryCount)
 	}
 }
+
+func TestJobCheckpointRollbackAndGenerationIsolation(t *testing.T) {
+	ctx := t.Context()
+	manager := newTestManager(t, t.TempDir(), 1<<20)
+	defer manager.Close()
+	jobs := manager.JobStore()
+	_, err := jobs.CreateTileCacheJob(ctx, CreateJobInput{WorkspaceID: "workspace", Chunks: []JobChunk{{ID: "duplicate"}, {ID: "duplicate"}}})
+	if err == nil {
+		t.Fatal("duplicate chunks persisted")
+	}
+	if got, err := jobs.ClaimNextTileCacheJob(ctx); err != nil || got != nil {
+		t.Fatal(got, err)
+	}
+	job, err := jobs.CreateTileCacheJob(ctx, CreateJobInput{WorkspaceID: "workspace", Chunks: []JobChunk{{ID: "first"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := int64(1)
+	if _, err := jobs.UpdateTileCacheJob(ctx, job.ID, JobUpdate{ProcessedTiles: &n, Chunk: &JobChunk{ID: "missing", NextOffset: 1}}); err == nil {
+		t.Fatal("missing chunk updated")
+	}
+	if current, err := jobs.GetTileCacheJob(ctx, job.ID); err != nil || current.ProcessedTiles != 0 {
+		t.Fatal(current, err)
+	}
+	id := testIdentity(0)
+	id.StyleDigest = "style#tms=old#assets=test"
+	newer, other := id, id
+	newer.Generation++
+	other.StyleDigest = "style#tms=other#assets=test"
+	for _, key := range []Identity{id, newer, other} {
+		if ok, err := manager.Put(ctx, key, []byte("tile"), Policy{}); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	result, err := manager.Delete(ctx, Selector{WorkspaceID: id.WorkspaceID, ResourceID: id.ResourceID, Generation: id.Generation, MatrixSet: id.MatrixSet, GridDigest: "old"})
+	if err != nil || result.Entries != 1 {
+		t.Fatal(result, err)
+	}
+	for _, key := range []Identity{newer, other} {
+		if ok, err := manager.Exists(ctx, key); err != nil || !ok {
+			t.Fatal(key, err)
+		}
+	}
+}

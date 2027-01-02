@@ -45,19 +45,12 @@ func datasetMapResource(ws *workspace.Workspace, role string) *workspace.Publish
 	if !hasFormat {
 		return nil
 	}
-	hasGrid := false
-	for _, id := range settings.Settings.TileMatrixSets {
-		if _, err := GetTileMatrixSetDefinition(id); err == nil {
-			hasGrid = true
-			break
-		}
-	}
-	if !hasGrid {
-		return nil
-	}
 	for _, group := range ws.Groups {
 		if group.ID == settings.Settings.DatasetMapLayerGroupID && len(group.Members) > 0 && ws.GroupVisibleToRole(group, role) {
-			return &workspace.PublishedResource{Kind: workspace.ResourceGroup, Group: group}
+			r := &workspace.PublishedResource{Kind: workspace.ResourceGroup, Group: group}
+			if hasGrid(ws, r) {
+				return r
+			}
 		}
 	}
 	return nil
@@ -88,4 +81,13 @@ func mapTilesURL(base, collectionID string) string {
 		return base + "/map/tiles"
 	}
 	return base + "/collections/" + urlPathEscape(collectionID) + "/map/tiles"
+}
+
+func hasGrid(ws *workspace.Workspace, r *workspace.PublishedResource) bool {
+	for _, id := range ws.Settings.OGCTilesAPI.Settings.TileMatrixSets {
+		if Snapshot(id).Allows(r) {
+			return true
+		}
+	}
+	return false
 }

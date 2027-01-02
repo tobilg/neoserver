@@ -78,7 +78,7 @@ advertised as a made-up OGC requirement class.
 | /collections/{id}/map/tiles | Map tilesets |
 | /collections/{id}/tilejson.json | TileJSON 3.0 metadata |
 
-Supported matrix sets are WebMercatorQuad and WorldCRS84Quad. Use the tileset metadata to discover the combinations and formats available for a collection.
+The built-in matrix sets are WebMercatorQuad and WorldCRS84Quad. Workspaces can also publish [regional grids](projections.md#add-a-regional-grid). TileJSON requires WebMercatorQuad. Use the tileset metadata to discover the combinations and formats available for a collection.
 
 Tileset `item` links use the OGC API Tiles Core variables
 `{tileMatrix}/{tileRow}/{tileCol}`. Their familiar XYZ equivalents are
@@ -102,7 +102,7 @@ curl -o tile.png -H "Authorization: Bearer $TOKEN" \
 
 The f parameter selects an advertised image format, and style selects a workspace SLD style. Raster rendering shares styling behavior and safety limits with WMS where applicable.
 
-The same route also portrays WCS coverages. WebMercatorQuad and WorldCRS84Quad requests are reprojected from the source coverage CRS, and an omitted style uses a normalized grayscale or conventional RGB built-in portrayal.
+The same route also portrays WCS coverages. Requests on supported grids are reprojected from the source coverage CRS, and an omitted style uses a normalized grayscale or conventional RGB built-in portrayal.
 
 Coverage mosaics accept `datetime` (or the `time` alias) and `elevation` query parameters. Feature map tiles use the same parameters when their published dimensions have source-property bindings. Persisted layer groups use the same route and preserve their member styles, order, opacity, and optional blend modes.
 

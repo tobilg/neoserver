@@ -92,16 +92,13 @@ func (h *workspaceHandler) handleGetPropertyValue(w http.ResponseWriter, r *http
 		}
 	}
 
-	// Determine output SRID
-	outputSRID := req.SRID
-	if outputSRID == 0 {
-		outputSRID = layerInfo.SRID
-		if outputSRID == 0 {
-			outputSRID = 4326
-		}
+	effective := &GetFeatureRequest{TypeNames: req.TypeNames, Count: req.Count, StartIndex: req.StartIndex, BBox: req.BBox, BBoxSRID: req.BBoxSRID, Filter: req.Filter, SortBy: req.SortBy, ResourceID: req.ResourceID, SRID: req.SRID, SrsName: req.SrsName}
+	effective, err = resolveRead(effective, layer, layerInfo.SRID)
+	if err != nil {
+		WriteExceptionFromError(w, err)
+		return
 	}
-
-	effective := &GetFeatureRequest{TypeNames: req.TypeNames, Count: req.Count, StartIndex: req.StartIndex, BBox: req.BBox, BBoxSRID: req.BBoxSRID, Filter: req.Filter, SortBy: req.SortBy, ResourceID: req.ResourceID, SRID: req.SRID}
+	outputSRID := effective.SRID
 	params, err := h.buildQueryParams(effective, layerInfo, outputSRID, typeName)
 	if err != nil {
 		WriteExceptionFromError(w, err)
@@ -170,7 +167,7 @@ func (h *workspaceHandler) handleGetPropertyValue(w http.ResponseWriter, r *http
 
 	// Write response
 	if isGeometry {
-		writeGeometryValueCollection(w, geometries, numberMatched, outputSRID)
+		writeGeometryValueCollection(w, geometries, numberMatched, outputSRID, effective)
 		return
 	}
 	WriteValueCollectionMatched(w, values, numberMatched, len(values))

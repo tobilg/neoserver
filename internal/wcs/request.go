@@ -68,16 +68,17 @@ func buildCoveragePlan(q url.Values, version string, info *datasource.CoverageIn
 		if !capabilities.enabled(extCRS) {
 			return nil, extensionDisabled("subsettingCrs", extCRS)
 		}
-		if !allowedCRS(subsettingCRS, info.CRS, capabilities.subsettingCRS) {
+		if !coverageCRS(coverage, subsettingCRS, info.CRS, capabilities.subsettingCRS, false) {
 			return nil, invalid("subsettingCrs", "unsupported subsetting CRS")
 		}
 		plan.query.SubsettingCRS = subsettingCRS
-		plan.requiresGrid = !sameCRS(subsettingCRS, info.CRS)
+		plan.requiresGrid = plan.requiresGrid || !sameCRS(subsettingCRS, info.CRS)
 	}
 	if subsettingCRS == "" {
 		subsettingCRS = info.CRS
 	}
 
+	var requestedGrid *[4]float64
 	if len(spatialSubsets) > 0 && sameCRS(subsettingCRS, info.CRS) {
 		values := make([]string, len(spatialSubsets))
 		for i, subset := range spatialSubsets {
@@ -97,13 +98,13 @@ func buildCoveragePlan(q url.Values, version string, info *datasource.CoverageIn
 		for _, subset := range spatialSubsets {
 			axis := spatialAxis(subset.axis, info)
 			low, parseErr := strconv.ParseFloat(unquote(subset.low), 64)
-			if parseErr != nil {
+			if parseErr != nil || math.IsNaN(low) || math.IsInf(low, 0) {
 				return nil, invalid("subset", "invalid spatial subset coordinate")
 			}
 			high := low
 			if !subset.slice {
 				high, parseErr = strconv.ParseFloat(unquote(subset.high), 64)
-				if parseErr != nil || low > high {
+				if parseErr != nil || math.IsNaN(high) || math.IsInf(high, 0) || low > high {
 					return nil, invalidSubsetting("invalid spatial trim")
 				}
 			}
@@ -116,6 +117,14 @@ func buildCoveragePlan(q url.Values, version string, info *datasource.CoverageIn
 		if selected[0] >= selected[2] || selected[1] >= selected[3] {
 			return nil, invalidSubsetting("slice in a non-native CRS does not define a two-dimensional grid")
 		}
+		for i := range 2 {
+			selected[i] = max(selected[i], full[i])
+			selected[i+2] = min(selected[i+2], full[i+2])
+			if selected[i] >= selected[i+2] {
+				return nil, invalidSubsetting("subset is outside the coverage domain")
+			}
+		}
+		requestedGrid = &selected
 		window, ok, nativeErr := rastergrid.NativeWindow(info, datasource.CoverageRenderRequest{TargetCRS: subsettingCRS, BBox: selected, Width: info.Width, Height: info.Height})
 		if nativeErr != nil {
 			return nil, invalid("subset", nativeErr.Error())
@@ -141,7 +150,7 @@ func buildCoveragePlan(q url.Values, version string, info *datasource.CoverageIn
 		if !capabilities.enabled(extCRS) {
 			return nil, extensionDisabled("outputCrs", extCRS)
 		}
-		if !allowedCRS(outputCRS, info.CRS, capabilities.outputCRS) {
+		if !coverageCRS(coverage, outputCRS, info.CRS, capabilities.outputCRS, true) {
 			return nil, invalid("outputCrs", "unsupported output CRS")
 		}
 		plan.query.OutputCRS = outputCRS
@@ -151,7 +160,13 @@ func buildCoveragePlan(q url.Values, version string, info *datasource.CoverageIn
 	} else {
 		outputCRS = info.CRS
 	}
-	outputBBox, transformErr := rastergrid.TransformBBox(nativeBBox, info.CRS, outputCRS)
+	// The native pixel window is a conservative source candidate. Avoid
+	// enlarging a projected trim by round-tripping its snapped pixel edges.
+	boundsCRS := info.CRS
+	if requestedGrid != nil && !sameCRS(outputCRS, info.CRS) {
+		nativeBBox, boundsCRS = *requestedGrid, subsettingCRS
+	}
+	outputBBox, transformErr := rastergrid.TransformBBox(nativeBBox, boundsCRS, outputCRS)
 	if transformErr != nil {
 		return nil, invalid("outputCrs", transformErr.Error())
 	}
@@ -511,6 +526,10 @@ func outputCoverageInfo(source *datasource.CoverageInfo, outputCRS string, bbox 
 	result.CRS = outputCRS
 	if code, err := crs.Parse(outputCRS); err == nil {
 		result.SRID = code
+		if !sameCRS(outputCRS, source.CRS) {
+			// Source dimension names (e.g. lon, lat) do not describe the target.
+			result.AxisLabels = [2]string{"x", "y"}
+		}
 	}
 	result.Width, result.Height = window.Width, window.Height
 	result.OriginX, result.OriginY = bbox[0], bbox[3]
@@ -580,6 +599,26 @@ func sameCRS(a, b string) bool {
 	ac, aerr := crs.Parse(a)
 	bc, berr := crs.Parse(b)
 	return aerr == nil && berr == nil && ac == bc
+}
+
+// WCS requires both its own allowlist and verification for the requested
+// operation. Generic read choices have no bearing on coverage permissions.
+func coverageCRS(c *workspace.Coverage, value, native string, allowed []string, output bool) bool {
+	if sameCRS(value, native) {
+		return true
+	}
+	if !allowedCRS(value, native, allowed) {
+		return false
+	}
+	if c.Projection == nil || c.Projection.WCS == nil {
+		return true
+	}
+	ids := c.Projection.WCS.Subsetting
+	if output {
+		ids = c.Projection.WCS.Output
+	}
+	srid, err := crs.Parse(value)
+	return err == nil && slices.Contains(ids, srid)
 }
 
 func allowedCRS(value, native string, allowed []string) bool {

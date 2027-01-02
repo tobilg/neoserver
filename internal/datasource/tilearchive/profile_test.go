@@ -144,3 +144,40 @@ func BenchmarkArchive(b *testing.B) {
 		r.Close()
 	}
 }
+
+func TestInflateIndependentStreams(t *testing.T) {
+	compressed := func(data string) []byte {
+		var buf bytes.Buffer
+		z := gzip.NewWriter(&buf)
+		if _, err := z.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	a, b := compressed("one"), compressed("second")
+	bad := bytes.Clone(b)
+	bad[len(bad)-8] ^= 1
+	for range 4 {
+		first, err := inflate(a, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inflate(bad, 6); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+		if _, err := inflate(b, 5); !errors.Is(err, ErrLimit) {
+			t.Fatal(err)
+		}
+		second, err := inflate(b, 6)
+		if err != nil || string(first) != "one" || string(second) != "second" {
+			t.Fatal(first, second, err)
+		}
+		both, err := inflate(append(bytes.Clone(a), b...), 9)
+		if err != nil || string(both) != "onesecond" {
+			t.Fatal(both, err)
+		}
+	}
+}

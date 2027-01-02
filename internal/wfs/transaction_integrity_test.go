@@ -12,6 +12,8 @@ import (
 
 	"github.com/tobilg/neoserver/internal/conf"
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
+	"github.com/tobilg/neoserver/internal/store"
 )
 
 type integrityWriter struct {
@@ -169,7 +171,7 @@ func TestTransactionGeometryCRSPrecedenceAndValidation(t *testing.T) {
 		{`<gml:Point srsName="CRS:84"><gml:pos>10 20</gml:pos></gml:Point>`, "EPSG:3857", "EPSG:4326", 4326},
 		{`<gml:Point srsName="http://www.opengis.net/def/crs/EPSG/0/4326"><gml:pos>20 10</gml:pos></gml:Point>`, "", "urn:ogc:def:crs:EPSG::4326", 4326},
 	} {
-		got, err := h.transactionGeometry(tc.raw, tc.inherited)
+		got, err := h.transactionGeometry(tc.raw, tc.inherited, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +184,7 @@ func TestTransactionGeometryCRSPrecedenceAndValidation(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{`<gml:Point srsName="EPSG:99999"/>`, `<gml:Point/><gml:Point/>`, `<name>text</name>`, `<gml:Point href="https://example.com/a"/>`} {
-		if _, err := h.transactionGeometry(raw, ""); err == nil {
+		if _, err := h.transactionGeometry(raw, "", nil); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
 	}
@@ -210,5 +212,48 @@ func TestLockGrantWaitsForWriteAndUnrelatedWorkspacesProceed(t *testing.T) {
 	defer h.state.Locks.writes.mu.Unlock()
 	if len(h.state.Locks.writes.entries) != 0 {
 		t.Fatal("idle write gates leaked")
+	}
+}
+
+func TestTransactionProjectionPermissions(t *testing.T) {
+	h := integrityHandler()
+	s := &integrityWriter{ids: []string{"1"}}
+	ws := transactionTestWorkspace(s, nil)
+	service := ws.Services["svc-1"]
+	service.Type = store.ServiceTypePostGIS
+	layer := service.Layers["first"]
+	plan := &projection.Plan{Native: 4326, Target: 3035, Read: []int{3035}}
+	layer.Projection = plan
+	const point = `<gml:Point><gml:pos>3210000 4321000</gml:pos></gml:Point>`
+	body := `<wfs:Insert><first srsName="urn:ogc:def:crs:EPSG::3035"><geom>` + point + `</geom></first></wfs:Insert><wfs:Update typeName="first" srsName="urn:ogc:def:crs:EPSG::3035"><wfs:Property><wfs:ValueReference>geom</wfs:ValueReference><wfs:Value>` + point + `</wfs:Value></wfs:Property></wfs:Update><wfs:Replace srsName="urn:ogc:def:crs:EPSG::3035"><first><geom>` + point + `</geom></first>` + integrityFilter + `</wfs:Replace>`
+	run := func(body string) error {
+		_, err := h.executeTransaction(context.Background(), ws, integrityTransaction(t, body))
+		return err
+	}
+	if err := run(body); err == nil || s.committed || len(s.operations) > 0 {
+		t.Fatal("read target permitted writes")
+	}
+	plan.Write = []int{3035}
+	service.Type = store.ServiceTypeDuckDB
+	if err := run(body); err == nil {
+		t.Fatal("non-PostGIS accepted added input")
+	}
+	service.Type = store.ServiceTypePostGIS
+	if err := run(body); err != nil || !s.committed {
+		t.Fatalf("verified write failed: %v", err)
+	}
+	geom := s.values["geom"].(datasource.GeometryValue)
+	if geom.SRID != 3035 || !strings.Contains(geom.GML, "4321000 3210000") || !strings.Contains(geom.GML, "EPSG:3035") {
+		t.Fatalf("wrong inherited axis order: %+v", geom)
+	}
+	if err := run(body + `<wfs:Insert srsName="EPSG:32631"><first><geom>` + point + `</geom></first></wfs:Insert>`); err == nil || s.committed {
+		t.Fatal("bad input did not roll back transaction")
+	}
+	got, err := h.transactionGeometry(point, "", plan)
+	if err != nil || got.SRID != 4326 {
+		t.Fatalf("read target affected omitted input: %+v %v", got, err)
+	}
+	if _, err := h.transactionGeometry(`<gml:Point srsName="EPSG:3035"><gml:pos srsName="EPSG:3857">1 2</gml:pos></gml:Point>`, "", plan); err == nil {
+		t.Fatal("mixed CRS accepted")
 	}
 }

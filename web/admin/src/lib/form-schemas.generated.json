@@ -199,6 +199,33 @@
         "required": ["min_x", "min_y", "max_x", "max_y", "srid"],
         "type": "object"
       },
+      "projection": {
+        "properties": {
+          "fingerprint": { "type": "string" },
+          "grid_fingerprint": { "type": "string" },
+          "grids": { "items": { "type": "integer" }, "type": "array" },
+          "issues": {
+            "items": {
+              "properties": {
+                "code": { "type": "string" },
+                "crs": { "type": "string" },
+                "message": { "type": "string" },
+                "operation": { "type": "string" }
+              },
+              "required": ["code", "operation", "message"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "native_srid": { "format": "int64", "type": "integer" },
+          "origin": { "type": "string" },
+          "read": { "items": { "type": "integer" }, "type": "array" },
+          "target_crs": { "type": "string" },
+          "target_srid": { "format": "int64", "type": "integer" },
+          "write": { "items": { "type": "integer" }, "type": "array" }
+        },
+        "type": "object"
+      },
       "public": { "type": "boolean" },
       "public_id": { "type": "string" },
       "service_id": { "type": "string" },
@@ -227,6 +254,10 @@
         "type": "object"
       },
       "styles": { "items": { "type": "string" }, "type": "array" },
+      "target_crs": {
+        "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+        "type": "string"
+      },
       "tile_cache_generation": { "format": "int64", "type": "integer" },
       "tile_cache_quota_bytes": { "format": "int64", "type": "integer" },
       "title": { "type": "string" },
@@ -324,6 +355,10 @@
         "type": "string"
       },
       "styles": { "items": { "type": "string" }, "type": "array" },
+      "target_crs": {
+        "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+        "type": "string"
+      },
       "tile_cache_quota_bytes": { "format": "int64", "type": "integer" },
       "title": { "type": "string" },
       "wcs20_coverage_subtype": {
@@ -339,6 +374,7 @@
         "items": {
           "properties": {
             "allowed_roles": { "items": { "type": "string" }, "type": "array" },
+            "confirm_source_override": { "type": "boolean" },
             "description": { "type": "string" },
             "enabled": { "type": "boolean" },
             "fields": {
@@ -360,6 +396,10 @@
             "public_id": { "type": "string" },
             "source_layer": { "type": "string" },
             "source_srid": { "type": "integer" },
+            "target_crs": {
+              "description": "Optional presentation CRS such as EPSG:7791. Omit to keep the current choice on update. Send null to inherit. Stored coordinates do not change.",
+              "type": "string"
+            },
             "target_geometry_column": { "type": "string" },
             "target_srid": { "type": "integer" },
             "title": { "type": "string" }
@@ -455,13 +495,15 @@
         "type": "object"
       },
       "format": { "type": "string" },
+      "grid_digest": { "type": "string" },
       "max_zoom": { "type": "integer" },
       "min_zoom": { "type": "integer" },
       "operation": { "enum": ["seed", "reseed", "truncate"], "type": "string" },
       "resource": { "type": "string" },
       "style": { "type": "string" },
       "tile_matrix_set": { "type": "string" },
-      "tile_type": { "enum": ["map", "vector"], "type": "string" }
+      "tile_type": { "enum": ["map", "vector"], "type": "string" },
+      "transform_revision": { "type": "string" }
     },
     "required": ["operation"],
     "type": "object"

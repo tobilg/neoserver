@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -491,6 +492,7 @@ func (s *sliceRenderStream) Close() error           { s.values = nil; return nil
 
 // DiscoveredLayer contains information about a layer discovered from a data source.
 type DiscoveredLayer struct {
+	CRSOrigin      string `json:"crs_origin,omitempty"` // metadata, managed, override, format_default or unknown
 	Name           string `json:"name"`
 	Schema         string `json:"schema,omitempty"`
 	Title          string `json:"title,omitempty"`
@@ -600,6 +602,27 @@ type QueryParams struct {
 	CompiledFilterArgs []interface{}
 	// CompiledFilterParamOffset is the starting parameter index for the compiled filter.
 	CompiledFilterParamOffset int
+}
+
+// ErrUnknownSourceCRS identifies missing source metadata independently of read failures.
+var ErrUnknownSourceCRS = errors.New("unknown source CRS, configure a source SRID before reading coordinates")
+
+// RequireSourceCRS prevents raw coordinates from being silently labelled
+// as projected metres or geographic degrees. Format-defined defaults (e.g.
+// GeoJSON) must already have been resolved during source discovery.
+func RequireSourceCRS(source int) error {
+	if source <= 0 {
+		return ErrUnknownSourceCRS
+	}
+	return nil
+}
+
+// ValidateCountCRS keeps plain counts available during import discovery.
+func (p QueryParams) ValidateCountCRS(source int) error {
+	if p.OutputSRID == 0 && p.BBox == nil && p.Filter == "" && p.CompiledFilter == "" && p.Predicate == nil {
+		return nil
+	}
+	return RequireSourceCRS(source)
 }
 
 // DateTimeFilter describes an instant or interval selection against a published

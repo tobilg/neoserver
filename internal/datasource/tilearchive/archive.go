@@ -284,18 +284,33 @@ func (r *Reader) validate(b []byte, l limits) ([]byte, error) {
 	return b, nil
 }
 
+// An archive block is an independent gzip stream. Reuse the decompressor's
+// window, never its input, output or validation state.
+type inflater struct {
+	input  bytes.Reader
+	reader gzip.Reader
+}
+
+var inflaters = sync.Pool{New: func() any { return new(inflater) }}
+
 func inflate(b []byte, limit int) ([]byte, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(b))
-	if err != nil {
+	z := inflaters.Get().(*inflater)
+	z.input.Reset(b)
+	if err := z.reader.Reset(&z.input); err != nil {
 		return nil, ErrInvalid
 	}
-	defer gz.Close()
-	data, err := io.ReadAll(io.LimitReader(gz, int64(limit)+1))
+	data, err := io.ReadAll(io.LimitReader(&z.reader, int64(limit)+1))
+	closeErr := z.reader.Close()
 	if err != nil {
 		return nil, ErrInvalid
 	}
 	if len(data) > limit {
 		return nil, ErrLimit
 	}
+	if closeErr != nil {
+		return nil, ErrInvalid
+	}
+	z.input.Reset(nil)
+	inflaters.Put(z)
 	return data, nil
 }

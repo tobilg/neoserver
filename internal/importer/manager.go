@@ -24,11 +24,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zip"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	duckdbsource "github.com/tobilg/neoserver/internal/datasource/duckdb"
 	"github.com/tobilg/neoserver/internal/datasource/geoparquet"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/datasource/vectorfile"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/sqlutil"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
@@ -380,23 +382,35 @@ func (m *Manager) Preview(ctx context.Context, id, layer string, limit int) ([]j
 // managedLayerExtents computes each published layer's envelope from the
 // promoted managed database. Extents only improve previews and capabilities,
 // so a failure is logged and the layer is published without one.
-func (m *Manager) managedLayerExtents(ctx context.Context, id, path, key string, srids map[string]int) map[string]*store.SpatialExtent {
+func (m *Manager) managedLayerExtents(ctx context.Context, id, path, key string, srids map[string]int, targets map[string]string) (map[string]*store.SpatialExtent, error) {
 	extents := make(map[string]*store.SpatialExtent, len(srids))
 	ds, err := duckdbsource.New("extent-"+id, duckdbsource.Config{Path: path, ReadOnly: true, EncryptionKey: key, Extensions: []string{"spatial"}, LayerSRIDs: srids})
 	if err != nil {
+		if len(targets) > 0 {
+			return nil, errors.New("cannot reopen managed database for target verification")
+		}
 		m.logger.Warn("managed layer extents unavailable", "import", id, "error", err)
-		return extents
+		return extents, nil
 	}
 	defer ds.Close()
 	for layer := range srids {
 		extent, err := ds.GetLayerExtent(ctx, layer)
+		if target := targets[layer]; target != "" {
+			if err != nil || extent == nil {
+				return nil, fmt.Errorf("cannot verify stored extent of layer %q", layer)
+			}
+			probe := projection.Probe{Source: srids[layer], Target: crs.MustParse(target), Bounds: [4]float64{extent.MinX, extent.MinY, extent.MaxX, extent.MaxY}}
+			if _, e := datasource.VerifyProjection(ctx, ds, probe); e != nil {
+				return nil, fmt.Errorf("verify published target of layer %q: %w", layer, e)
+			}
+		}
 		if err != nil || extent == nil {
 			m.logger.Warn("managed layer extent unavailable", "import", id, "layer", layer, "error", err)
 			continue
 		}
 		extents[layer] = &store.SpatialExtent{MinX: extent.MinX, MinY: extent.MinY, MaxX: extent.MaxX, MaxY: extent.MaxY, SRID: extent.SRID}
 	}
-	return extents
+	return extents, nil
 }
 
 func (m *Manager) Publish(ctx context.Context, id string) (*store.ImportJob, error) {
@@ -441,17 +455,27 @@ func (m *Manager) finishPublish(ctx context.Context, job *store.ImportJob) (*sto
 		}
 	}
 	connection, _ := json.Marshal(store.DuckDBConnectionInfo{ManagedImportID: job.ID})
+	targets := make(map[string]string)
 	srids := make(map[string]int, len(job.Plan.Layers))
 	for _, item := range job.Plan.Layers {
+		if item.TargetCRS != "" {
+			targets[item.PublicID] = item.TargetCRS
+		}
 		srids[item.PublicID] = item.TargetSRID
 		if srids[item.PublicID] == 0 {
 			srids[item.PublicID] = item.SourceSRID
 		}
 	}
-	extents := m.managedLayerExtents(ctx, id, finalPath, asset.EncryptionKey, srids)
+	extents, err := m.managedLayerExtents(ctx, id, finalPath, asset.EncryptionKey, srids, targets)
+	if err != nil {
+		if asset.Path != finalPath {
+			_ = os.Rename(finalPath, asset.Path)
+		}
+		return nil, m.fail(ctx, job, err)
+	}
 	layers := make([]store.CreateLayerInput, 0, len(job.Plan.Layers))
 	for _, item := range job.Plan.Layers {
-		layers = append(layers, store.CreateLayerInput{SourceLayer: item.PublicID, PublicID: item.PublicID, Title: item.Title, Description: item.Description, Enabled: item.Enabled, CRSDefault: srids[item.PublicID], Public: item.Public, AllowedRoles: item.AllowedRoles, NativeExtent: extents[item.PublicID]})
+		layers = append(layers, store.CreateLayerInput{SourceLayer: item.PublicID, PublicID: item.PublicID, Title: item.Title, Description: item.Description, Enabled: item.Enabled, CRSDefault: srids[item.PublicID], TargetCRS: item.TargetCRS, Public: item.Public, AllowedRoles: item.AllowedRoles, NativeExtent: extents[item.PublicID]})
 	}
 	_, _, err = m.store.PublishImport(ctx, store.PublishImportInput{ImportID: id, WorkspaceID: job.WorkspaceID, ManagedPath: finalPath, EncryptionKey: asset.EncryptionKey,
 		Service: store.CreateServiceInput{WorkspaceID: job.WorkspaceID, Name: job.Plan.ServiceName, Type: store.ServiceTypeDuckDB, ConnectionInfo: connection, Enabled: true}, Layers: layers})
@@ -810,6 +834,27 @@ func (m *Manager) transform(ctx context.Context, job *store.ImportJob) error {
 			return context.Canceled
 		}
 		source := discovered[plan.SourceLayer]
+		if plan.SourceSRID != plan.TargetSRID || plan.TargetCRS != "" {
+			probe := projection.Probe{Source: plan.SourceSRID, Target: plan.TargetSRID}
+			if e := source.NativeExtent; e != nil {
+				probe.Bounds = [4]float64{e.MinX, e.MinY, e.MaxX, e.MaxY}
+			}
+			if _, err := datasource.VerifyDuckDBProjection(ctx, db, probe); err != nil {
+				return fmt.Errorf("verify storage projection for %q: %w", plan.SourceLayer, err)
+			}
+			if plan.TargetCRS != "" {
+				if probe.Bounds != [4]float64{} {
+					probe.Bounds, err = crs.TransformBounds(probe.Bounds, probe.Source, probe.Target)
+					if err != nil {
+						return err
+					}
+				}
+				probe.Source, probe.Target = plan.TargetSRID, crs.MustParse(plan.TargetCRS)
+				if _, err := datasource.VerifyDuckDBProjection(ctx, db, probe); err != nil {
+					return fmt.Errorf("verify target projection for %q: %w", plan.SourceLayer, err)
+				}
+			}
+		}
 		if strings.EqualFold(filepath.Ext(job.SourcePath), ".parquet") {
 			var geometryType string
 			err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT typeof((SELECT %s FROM read_parquet('%s') LIMIT 1))", sqlutil.QuoteIdent(source.GeometryColumn), sqlutil.EscapeLiteral(job.SourcePath))).Scan(&geometryType)
@@ -903,12 +948,26 @@ func (m *Manager) validatePlan(job *store.ImportJob, plan *store.ImportPlan) err
 		}
 		if item.SourceSRID == 0 {
 			item.SourceSRID = source.SRID
+		} else if source.SRID > 0 && item.SourceSRID != source.SRID && !item.ConfirmSourceOverride {
+			return fmt.Errorf("layer %q source_srid EPSG:%d conflicts with discovered EPSG:%d, set confirm_source_override to confirm", item.SourceLayer, item.SourceSRID, source.SRID)
 		}
 		if item.TargetSRID == 0 {
 			item.TargetSRID = item.SourceSRID
 		}
 		if item.SourceSRID <= 0 || item.TargetSRID <= 0 {
 			return fmt.Errorf("layer %q requires valid source and target CRS", item.SourceLayer)
+		}
+		for _, code := range []int{item.SourceSRID, item.TargetSRID} {
+			if _, err := crs.Resolve(crs.ToEPSG(code)); err != nil {
+				return fmt.Errorf("layer %q: %w", item.SourceLayer, err)
+			}
+		}
+		if item.TargetCRS != "" {
+			d, err := crs.Resolve(item.TargetCRS)
+			if err != nil {
+				return fmt.Errorf("layer %q target_crs: %w", item.SourceLayer, err)
+			}
+			item.TargetCRS = d.Code
 		}
 		properties := map[string]bool{}
 		for _, p := range source.Properties {

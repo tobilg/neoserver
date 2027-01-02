@@ -209,7 +209,7 @@ func (h *workspaceHandler) renderGetMap(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// Create transform
-	transform := renderer.NewTransform(req.BBox, req.Width, req.Height)
+	transform := renderer.NewTransformForCRS(req.BBox, req.Width, req.Height, req.descriptor)
 
 	// Create renderer
 	mapRenderer := h.newMapRenderer(transform, req.Transparent, req.BgColor, ws)
@@ -763,14 +763,59 @@ func (h *workspaceHandler) authorizeMapResources(w http.ResponseWriter, r *http.
 			return false
 		}
 	}
+	// Check every resource after visibility, before cache access or data queries.
+	if req.SRID != 4326 && req.SRID != 3857 {
+		if req.Format == FormatMapML {
+			h.writeGetMapException(w, req, ExceptionInvalidCRS, "MapML requires EPSG:4326, CRS:84 or EPSG:3857")
+			return false
+		}
+		// WMS previously accepted arbitrary supported horizontal CRSs. Only
+		// apply the verified intersection for this specific configured addition.
+		if !ws.ManagesMapCRS(req.Layers, req.SRID) {
+			return true
+		}
+		for _, name := range req.Layers {
+			if name == "" {
+				continue
+			}
+			resource := ws.GetResource(name)
+			plan := resource.ProjectionPlan()
+			if plan == nil && resource.Group != nil {
+				// A mixed legacy/managed group may have no compiled intersection.
+				members, err := expandRenderLayer(ws, name, "", role, h.cfg.WMS.MaxGroupDepth)
+				if err != nil {
+					h.writeGetMapException(w, req, ExceptionLayerNotDefined, err.Error())
+					return false
+				}
+				for _, member := range members {
+					child := ws.GetResource(member.Name).ProjectionPlan()
+					if child != nil && !child.AllowsRead(req.SRID) && child.Native != req.SRID {
+						h.writeGetMapException(w, req, ExceptionInvalidCRS, "CRS unavailable for layer "+name)
+						return false
+					}
+				}
+			}
+			if plan != nil && !plan.AllowsRead(req.SRID) && plan.Native != req.SRID {
+				h.writeGetMapException(w, req, ExceptionInvalidCRS, "CRS unavailable for layer "+name)
+				return false
+			}
+		}
+	}
 	return true
 }
 
 func getMapCacheKey(ws *workspace.Workspace, req *GetMapRequest) string {
 	styleHash := sha256.Sum256([]byte(req.SLDBody))
+	var revisions strings.Builder
+	for _, name := range req.Layers {
+		if p := ws.GetResource(name).ProjectionPlan(); p != nil {
+			revisions.WriteString(":projection=")
+			revisions.WriteString(p.Fingerprint)
+		}
+	}
 	return cache.TileKey(cache.TileParams{Workspace: ws.ID, Layers: strings.Join(req.Layers, ","), CRS: req.CRS,
-		BBox: fmt.Sprintf("%.12g,%.12g,%.12g,%.12g", req.BBox.MinX, req.BBox.MinY, req.BBox.MaxX, req.BBox.MaxY), Width: req.Width, Height: req.Height,
-		Format: req.Format, Styles: strings.Join(req.Styles, ",") + fmt.Sprintf(":%x", styleHash[:8]) + ":assets=" + ws.StyleAssetDigest, Transparent: fmt.Sprintf("%t", req.Transparent),
+		BBox: fmt.Sprintf("%g,%g,%g,%g", req.BBox.MinX, req.BBox.MinY, req.BBox.MaxX, req.BBox.MaxY), Width: req.Width, Height: req.Height,
+		Format: req.Format, Styles: strings.Join(req.Styles, ",") + fmt.Sprintf(":%x", styleHash[:8]) + ":assets=" + ws.StyleAssetDigest + revisions.String(), Transparent: fmt.Sprintf("%t", req.Transparent),
 		BgColor: fmt.Sprintf("%02x%02x%02x%02x", req.BgColor.R, req.BgColor.G, req.BgColor.B, req.BgColor.A), Time: req.Time + "\x00" + req.Elevation + "\x00" + req.EnvironmentKey})
 }
 

@@ -11,6 +11,8 @@ import (
 
 	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
+	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
 
@@ -180,6 +182,9 @@ func cleanXMLStart(start xml.StartElement) xml.StartElement {
 
 func (v *WFSValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	for _, a := range start.Attr {
+		if a.Name.Local == "srsName" {
+			v.SrsName = a.Value
+		}
 		if a.Name.Local == "nil" && a.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" {
 			v.Nil = a.Value
 		}
@@ -192,6 +197,9 @@ func (v *WFSValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 func (f *XMLFeature) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	f.XMLName = start.Name
 	for _, a := range start.Attr {
+		if a.Name.Local == "srsName" {
+			f.SrsName = a.Value
+		}
 		if a.Name.Local == "id" {
 			f.GmlId = a.Value
 		}
@@ -311,20 +319,20 @@ func (v *XMLQuery) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return nil
 }
 
-func parseTransactionProperties(raw string) (map[string]interface{}, string, error) {
+func parseTransactionProperties(raw string) (map[string]interface{}, *WFSValue, error) {
 	props := map[string]interface{}{}
 	d := xml.NewDecoder(strings.NewReader(transactionNamespaces + raw + "</root>"))
 	if _, err := d.Token(); err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
-	var geometry string
+	var geometry *WFSValue
 	for {
 		token, err := d.Token()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		start, ok := token.(xml.StartElement)
 		if !ok {
@@ -332,36 +340,32 @@ func parseTransactionProperties(raw string) (map[string]interface{}, string, err
 		}
 		var value WFSValue
 		if err := d.DecodeElement(&value, &start); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		scalar, scalarErr := scalarXML(&value)
 		if scalarErr == nil {
 			props[start.Name.Local] = scalar
 			continue
 		}
-		if geometry != "" {
-			return nil, "", fmt.Errorf("multiple geometry properties are not supported")
+		if geometry != nil {
+			return nil, nil, fmt.Errorf("multiple geometry properties are not supported")
 		}
 		// Validation of the geometry subtree and CRS happens with layer context.
 		if value.Nil == "true" || value.Nil == "1" {
-			return nil, "", fmt.Errorf("nil geometry cannot contain XML")
+			return nil, nil, fmt.Errorf("nil geometry cannot contain XML")
 		}
-		geometry = value.RawXML
+		geometry = &value
 	}
 	return props, geometry, nil
 }
 
 func normalizedInputCRS(value string) (string, int, error) {
 	lower := strings.ToLower(strings.TrimSpace(value))
-	switch lower {
-	case "crs:84", "ogc:crs84", "urn:ogc:def:crs:ogc::crs84", "urn:ogc:def:crs:ogc:1.3:crs84", "http://www.opengis.net/def/crs/ogc/1.3/crs84", "https://www.opengis.net/def/crs/ogc/1.3/crs84":
-		return "EPSG:4326", 4326, nil // Explicit longitude/latitude.
-	}
 	srid, err := crs.Parse(value)
 	if err != nil || srid <= 0 {
 		return "", 0, fmt.Errorf("unsupported input CRS %q", value)
 	}
-	if strings.HasPrefix(lower, "epsg:") {
+	if strings.HasPrefix(lower, "epsg:") || crs.IsCRS84(value) {
 		return crs.ToEPSG(srid), srid, nil
 	}
 	// Native GML ingestion honors formal EPSG axis order for URNs. Normalize
@@ -369,7 +373,14 @@ func normalizedInputCRS(value string) (string, int, error) {
 	return crs.ToURN(srid), srid, nil
 }
 
-func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasource.GeometryValue, error) {
+func transactionPlan(layer *workspace.Layer, service *workspace.Service) *projection.Plan {
+	if service.Type != store.ServiceTypePostGIS || layer.IsSQLView || layer.SQLViewConfig != nil {
+		return nil
+	}
+	return layer.Projection
+}
+
+func (h *workspaceHandler) transactionGeometry(raw, inherited string, plan *projection.Plan) (datasource.GeometryValue, error) {
 	defaultCRS := h.cfg.WFS.DefaultSRS
 	if defaultCRS == "" {
 		defaultCRS = crs.ToURN(4326)
@@ -388,6 +399,9 @@ func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasourc
 		return datasource.GeometryValue{}, err
 	}
 	depth, roots, sourceSRID := 0, 0, 0
+	var sourceName string
+	var swap bool
+	dimensions := []int{2}
 	for {
 		token, err := d.Token()
 		if err == io.EOF {
@@ -412,7 +426,15 @@ func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasourc
 					v.Attr = append(v.Attr, xml.Attr{Name: xml.Name{Local: "srsName"}, Value: inherited})
 				}
 			}
+			seenCRS := false
+			dim := dimensions[depth]
 			for i, a := range v.Attr {
+				if a.Name.Local == "srsDimension" {
+					dim, err = strconv.Atoi(a.Value)
+					if err != nil || (dim != 2 && dim != 3) {
+						return datasource.GeometryValue{}, fmt.Errorf("unsupported GML coordinate dimension")
+					}
+				}
 				if a.Name.Local == "href" && !strings.HasPrefix(a.Value, "#") {
 					return datasource.GeometryValue{}, fmt.Errorf("external geometry references are not supported")
 				}
@@ -420,14 +442,50 @@ func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasourc
 					continue
 				}
 				normalized, srid, err := normalizedInputCRS(a.Value)
-				if err != nil || (srid != defaultSRID && srid != 3857) {
+				if err != nil || (srid != defaultSRID && srid != 3857 && !plan.AllowsWrite(srid)) {
 					return datasource.GeometryValue{}, fmt.Errorf("input CRS %q is not advertised for this feature type", a.Value)
 				}
-				v.Attr[i].Value = normalized
+				if seenCRS || (depth > 0 && normalized != sourceName) {
+					return datasource.GeometryValue{}, fmt.Errorf("conflicting GML coordinate reference systems")
+				}
+				seenCRS = true
 				if depth == 0 {
-					sourceSRID = srid
+					sourceName, sourceSRID = normalized, srid
+					// Keep PostGIS's existing 4326 handling. For additional north-first
+					// CRSs normalize the tuple order explicitly and send XY short names.
+					swap = srid != 4326 && normalized == crs.ToURN(srid) && crs.IsLatLonOrder(normalized)
+				}
+				if swap {
+					normalized = crs.ToEPSG(srid)
+				}
+				v.Attr[i].Value = normalized
+			}
+			if swap {
+				switch v.Name.Local {
+				case "pos", "posList":
+					text, err := coordinateText(d)
+					if err != nil {
+						return datasource.GeometryValue{}, err
+					}
+					fields := strings.Fields(text)
+					if v.Name.Local == "pos" && len(fields) == 3 && dim == 2 {
+						dim = 3
+					}
+					if len(fields) == 0 || len(fields)%dim != 0 || (v.Name.Local == "pos" && len(fields) != dim) {
+						return datasource.GeometryValue{}, fmt.Errorf("invalid GML coordinate tuple")
+					}
+					for i := 0; i < len(fields); i += dim {
+						fields[i], fields[i+1] = fields[i+1], fields[i]
+					}
+					if err := e.EncodeElement(strings.Join(fields, " "), v); err != nil {
+						return datasource.GeometryValue{}, err
+					}
+					continue
+				case "coordinates", "coord":
+					return datasource.GeometryValue{}, fmt.Errorf("north-first geometry requires GML pos or posList")
 				}
 			}
+			dimensions = append(dimensions, dim)
 			depth++
 			token = v
 		case xml.EndElement:
@@ -435,6 +493,7 @@ func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasourc
 				continue
 			}
 			depth--
+			dimensions = dimensions[:depth+1]
 		case xml.Directive:
 			return datasource.GeometryValue{}, fmt.Errorf("XML directives are not supported")
 		case xml.CharData:
@@ -456,4 +515,25 @@ func (h *workspaceHandler) transactionGeometry(raw, inherited string) (datasourc
 		return datasource.GeometryValue{}, err
 	}
 	return datasource.GeometryValue{GML: out.String(), SRID: sourceSRID}, nil
+}
+
+// GML direct positions have simple content. Decoding into a string would
+// silently discard nested elements, including conflicting CRS declarations.
+func coordinateText(d *xml.Decoder) (string, error) {
+	var b strings.Builder
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return "", err
+		}
+		switch t := token.(type) {
+		case xml.EndElement:
+			return b.String(), nil
+		case xml.CharData:
+			b.Write(t)
+		case xml.Comment:
+		default:
+			return "", fmt.Errorf("expected GML coordinate text")
+		}
+	}
 }

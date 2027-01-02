@@ -4,6 +4,7 @@ package wms
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/tobilg/neoserver/internal/crs"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/query"
 )
 
@@ -78,6 +80,7 @@ type GetMapRequest struct {
 	Styles         []string
 	CRS            string
 	SRID           int
+	descriptor     projection.Descriptor
 	BBox           query.BBox
 	Width          int
 	Height         int
@@ -105,6 +108,7 @@ type GetFeatureInfoRequest struct {
 
 // GetLegendGraphicRequest represents a parsed GetLegendGraphic request.
 type GetLegendGraphicRequest struct {
+	Scale       float64
 	Layer       string
 	Style       string
 	Format      string
@@ -161,28 +165,28 @@ func parseGetMapRequestWithLimits(r *http.Request, maxWidth, maxHeight, maxEnvVa
 	}
 
 	// Parse CRS (WMS 1.3.0) or SRS (WMS 1.1.1)
-	crs := q.Get("CRS")
-	if crs == "" {
-		crs = q.Get("SRS") // Fallback for WMS 1.1.1
+	value := q.Get("CRS")
+	if value == "" {
+		value = q.Get("SRS") // Fallback for WMS 1.1.1
 	}
-	if crs == "" {
+	if value == "" {
 		return nil, &RequestError{Code: ExceptionMissingParameterValue, Message: "CRS parameter is required"}
 	}
-	req.CRS = crs
+	req.CRS = value
 
 	// Parse SRID from CRS
-	srid, err := parseCRS(crs)
+	desc, err := crs.Resolve(value)
 	if err != nil {
 		return nil, &RequestError{Code: "InvalidCRS", Message: err.Error()}
 	}
-	req.SRID = srid
+	req.SRID, req.descriptor = desc.SRID, desc
 
 	// Parse BBOX
 	bboxStr := q.Get("BBOX")
 	if bboxStr == "" {
 		return nil, &RequestError{Code: ExceptionMissingParameterValue, Message: "BBOX parameter is required"}
 	}
-	bbox, err := parseBBox(bboxStr, crs)
+	bbox, err := parseOrderedBBox(bboxStr, desc.SwapXY)
 	if err != nil {
 		return nil, &RequestError{Code: "InvalidBBox", Message: err.Error()}
 	}
@@ -362,6 +366,12 @@ func parseGetLegendGraphicRequestWithLimits(r *http.Request, maxWidth, maxHeight
 		return nil, &RequestError{Code: ExceptionInvalidParameterValue, Message: err.Error()}
 	}
 
+	if scale := q.Get("SCALE"); scale != "" {
+		req.Scale, err = strconv.ParseFloat(scale, 64)
+		if err != nil || req.Scale <= 0 || math.IsNaN(req.Scale) || math.IsInf(req.Scale, 0) {
+			return nil, &RequestError{Code: ExceptionInvalidParameterValue, Message: "SCALE must be finite and positive"}
+		}
+	}
 	if req.Layer == "" {
 		return nil, &RequestError{Code: "LayerNotDefined", Message: "LAYER parameter is required"}
 	}
@@ -443,7 +453,15 @@ func parseCRS(crsStr string) (int, error) {
 }
 
 // parseBBox parses a BBOX string and handles axis order based on CRS.
-func parseBBox(bboxStr, crs string) (query.BBox, error) {
+func parseBBox(bboxStr, value string) (query.BBox, error) {
+	d, err := crs.Resolve(value)
+	if err != nil {
+		return query.BBox{}, err
+	}
+	return parseOrderedBBox(bboxStr, d.SwapXY)
+}
+
+func parseOrderedBBox(bboxStr string, swap bool) (query.BBox, error) {
 	parts := strings.Split(bboxStr, ",")
 	if len(parts) != 4 {
 		return query.BBox{}, fmt.Errorf("BBOX must have 4 comma-separated values")
@@ -455,33 +473,17 @@ func parseBBox(bboxStr, crs string) (query.BBox, error) {
 		if err != nil {
 			return query.BBox{}, fmt.Errorf("invalid BBOX value %s: %w", p, err)
 		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return query.BBox{}, fmt.Errorf("non-finite BBOX coordinate")
+		}
 		values[i] = v
 	}
 
-	// WMS 1.3.0: For geographic CRS (EPSG:4326), axis order is lat,lon
-	// For CRS:84, axis order is lon,lat
-	// For projected CRS, axis order is typically x,y (easting,northing)
-
-	var bbox query.BBox
-	srid, _ := parseCRS(crs)
-	if srid == 4326 && !strings.EqualFold(crs, "CRS:84") && !strings.EqualFold(crs, "OGC:CRS84") {
-		// EPSG:4326 in WMS 1.3.0 uses lat,lon order
-		// Swap to lon,lat (x,y) for internal use
-		bbox = query.BBox{
-			MinX: values[1], // lon
-			MinY: values[0], // lat
-			MaxX: values[3], // lon
-			MaxY: values[2], // lat
-		}
-	} else {
-		// Standard x,y order
-		bbox = query.BBox{
-			MinX: values[0],
-			MinY: values[1],
-			MaxX: values[2],
-			MaxY: values[3],
-		}
+	if swap {
+		values[0], values[1] = values[1], values[0]
+		values[2], values[3] = values[3], values[2]
 	}
+	bbox := query.BBox{MinX: values[0], MinY: values[1], MaxX: values[2], MaxY: values[3]}
 
 	// Validate BBOX - WMS 1.3.0 requires valid extent with non-zero width and height
 	if bbox.MinX > bbox.MaxX {

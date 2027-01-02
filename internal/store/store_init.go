@@ -70,6 +70,7 @@ var catalogMigrations = []dbschema.Migration{
 	{Version: 26, SQL: `ALTER TABLE workspaces ADD COLUMN capabilities_revision BIGINT DEFAULT 1;`},
 	{Version: 27, SQL: `ALTER TABLE workspaces ADD COLUMN stac_settings JSON DEFAULT '{"enabled":false,"public":false}';`},
 	{Version: 28, SQL: archiveSchema},
+	{Version: 29, SQL: projectionMigration},
 }
 
 func (s *DuckDBStore) runMigrations(currentVersion int) error {

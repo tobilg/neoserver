@@ -50,10 +50,7 @@ func (ds *DataSource) discoverSingleLayer(ctx context.Context, layerName string)
 
 	// Detect geometry type and SRID
 	geomType := ds.detectGeometryType(ctx, layerName, geomCol)
-	srid := ds.detectSRID(ctx, layerName, geomCol)
-	if srid == 0 {
-		srid = ds.cfg.SRID
-	}
+	srid, origin := ds.detectSRID(ctx, layerName)
 
 	return []*datasource.DiscoveredLayer{
 		{
@@ -61,8 +58,8 @@ func (ds *DataSource) discoverSingleLayer(ctx context.Context, layerName string)
 			Title:          layerName,
 			GeometryColumn: geomCol,
 			GeometryType:   geomType,
-			SRID:           srid,
-			IDColumn:       idCol,
+			SRID:           srid, CRSOrigin: origin,
+			IDColumn: idCol,
 		},
 	}, nil
 }
@@ -104,7 +101,10 @@ func (ds *DataSource) discoverGeoPackageLayers(ctx context.Context) ([]*datasour
 			continue
 		}
 		identifier, description := source.Metadata("IDENTIFIER"), source.Metadata("DESCRIPTION")
-		srid, _ := strconv.Atoi(source.SpatialRef().AuthorityCode(""))
+		srid := ds.cfg.SRID
+		if srid == 0 && source.SpatialRef().AuthorityName("") == "EPSG" {
+			srid, _ = strconv.Atoi(source.SpatialRef().AuthorityCode(""))
+		}
 		layer, err := ds.discoverGeoPackageLayer(ctx, source.Name(), &identifier, &description, &srid)
 		if err != nil {
 			return nil, fmt.Errorf("discover GeoPackage layer %s: %w", source.Name(), err)
@@ -134,16 +134,13 @@ func (ds *DataSource) discoverGeoPackageLayer(ctx context.Context, tableName str
 	// Detect geometry type
 	geomType := ds.detectGeometryType(ctx, tableName, geomCol)
 
-	// Use SRID from gpkg_contents if available, otherwise detect
-	srid := 0
-	if srsID != nil {
-		srid = *srsID
-	}
+	srid, origin := ds.cfg.SRID, "override"
 	if srid == 0 {
-		srid = ds.detectSRID(ctx, tableName, geomCol)
-	}
-	if srid == 0 {
-		srid = ds.cfg.SRID
+		if srsID != nil && *srsID > 0 {
+			srid, origin = *srsID, "metadata"
+		} else {
+			origin = "unknown"
+		}
 	}
 
 	// Build title and description
@@ -163,8 +160,8 @@ func (ds *DataSource) discoverGeoPackageLayer(ctx context.Context, tableName str
 		Description:    desc,
 		GeometryColumn: geomCol,
 		GeometryType:   geomType,
-		SRID:           srid,
-		IDColumn:       idCol,
+		SRID:           srid, CRSOrigin: origin,
+		IDColumn: idCol,
 	}, nil
 }
 

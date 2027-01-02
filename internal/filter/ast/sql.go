@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/tobilg/neoserver/internal/crs"
+	"github.com/tobilg/neoserver/internal/filter"
 	"github.com/tobilg/neoserver/internal/sqlutil"
 )
 
@@ -113,7 +114,7 @@ func (c *SQLCompiler) compile(node *Node) (string, error) {
 	case NodeOverlaps:
 		return c.compileSpatial(node, "ST_Overlaps")
 	case NodeDWithin:
-		return c.compileDWithin(node)
+		return c.compileSpatial(node, "ST_DWithin")
 	case NodeAfter:
 		return c.compileTemporalAfter(node)
 	case NodeBefore:
@@ -239,121 +240,45 @@ func (c *SQLCompiler) compileIsNotNull(node *Node) (string, error) {
 }
 
 func (c *SQLCompiler) compileBBox(node *Node) (string, error) {
-	prop := c.quoteGeometryProperty(node.Property)
-	if c.opts.Dialect == DialectDuckDB {
-		return c.compileBBoxDuckDB(node, prop)
-	}
-	return c.compileBBoxPostgreSQL(node, prop)
-}
-
-func (c *SQLCompiler) compileBBoxPostgreSQL(node *Node, prop string) (string, error) {
-	// Use ST_MakeEnvelope for PostgreSQL
-	ph1 := c.addArg(node.MinX)
-	ph2 := c.addArg(node.MinY)
-	ph3 := c.addArg(node.MaxX)
-	ph4 := c.addArg(node.MaxY)
 	srid := node.BBoxSRID
 	if srid == 0 {
 		srid = 4326
 	}
-	envelope := fmt.Sprintf("ST_MakeEnvelope(%s,%s,%s,%s,%d)", ph1, ph2, ph3, ph4, srid)
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		envelope = fmt.Sprintf("ST_Transform(%s,%d)", envelope, c.opts.SourceSRID)
+	if c.opts.Dialect == DialectPostgreSQL && (c.opts.SourceSRID == 0 || c.opts.SourceSRID == srid) {
+		prop := c.quoteGeometryProperty(node.Property)
+		return fmt.Sprintf("ST_Intersects(%s,ST_MakeEnvelope(%s,%s,%s,%s,%d))", prop, c.addArg(node.MinX), c.addArg(node.MinY), c.addArg(node.MaxX), c.addArg(node.MaxY), srid), nil
 	}
-	return fmt.Sprintf("ST_Intersects(%s,%s)", prop, envelope), nil
-}
-
-func (c *SQLCompiler) compileBBoxDuckDB(node *Node, prop string) (string, error) {
-	// DuckDB uses ST_GeomFromText with POLYGON WKT
-	wkt := fmt.Sprintf("POLYGON((%f %f,%f %f,%f %f,%f %f,%f %f))",
-		node.MinX, node.MinY,
-		node.MaxX, node.MinY,
-		node.MaxX, node.MaxY,
-		node.MinX, node.MaxY,
-		node.MinX, node.MinY,
-	)
-	ph := c.addArg(wkt)
-	srid := node.BBoxSRID
-	if srid == 0 {
-		srid = 4326
-	}
-	geomExpr := fmt.Sprintf("ST_GeomFromText(%s)", ph)
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		geomExpr = fmt.Sprintf("ST_Transform(%s,'EPSG:%d','EPSG:%d')", geomExpr, srid, c.opts.SourceSRID)
-	}
-	return fmt.Sprintf("ST_Intersects(%s,%s)", prop, geomExpr), nil
+	literal := fmt.Sprintf("POLYGON((%[1]g %[2]g,%[3]g %[2]g,%[3]g %[4]g,%[1]g %[4]g,%[1]g %[2]g))", node.MinX, node.MinY, node.MaxX, node.MaxY)
+	return c.compileSpatial(Spatial(NodeIntersects, node.Property, literal, srid), "ST_Intersects")
 }
 
 func (c *SQLCompiler) compileSpatial(node *Node, fn string) (string, error) {
 	prop := c.quoteGeometryProperty(node.Property)
+	srid := node.SRID
+	if srid == 0 {
+		srid = 4326
+	}
+	literal, err := filter.DensifyWKT(node.WKT, srid, c.opts.SourceSRID)
+	if err != nil {
+		return "", err
+	}
+	var geom string
+	transform := c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid
 	if c.opts.Dialect == DialectDuckDB {
-		return c.compileSpatialDuckDB(node, fn, prop)
+		geom = fmt.Sprintf("ST_GeomFromText(CAST(%s AS VARCHAR))", c.addArg(literal))
+		if transform {
+			geom = fmt.Sprintf("ST_Transform(%s,'EPSG:%d','EPSG:%d',always_xy := true)", geom, srid, c.opts.SourceSRID)
+		}
+	} else {
+		geom = c.addArg(fmt.Sprintf("SRID=%d;%s", srid, literal)) + "::geometry"
+		if transform {
+			geom = fmt.Sprintf("ST_Transform(%s,%d)", geom, c.opts.SourceSRID)
+		}
 	}
-	return c.compileSpatialPostgreSQL(node, fn, prop)
-}
-
-func (c *SQLCompiler) compileSpatialPostgreSQL(node *Node, fn, prop string) (string, error) {
-	srid := node.SRID
-	if srid == 0 {
-		srid = 4326
+	if node.Type == NodeDWithin {
+		return fmt.Sprintf("%s(%s,%s,%s)", fn, prop, geom, c.addArg(node.Distance)), nil
 	}
-	ewkt := fmt.Sprintf("SRID=%d;%s", srid, node.WKT)
-	ph := c.addArg(ewkt)
-	geomExpr := ph + "::geometry"
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		geomExpr = fmt.Sprintf("ST_Transform(%s,%d)", geomExpr, c.opts.SourceSRID)
-	}
-	return fmt.Sprintf("%s(%s,%s)", fn, prop, geomExpr), nil
-}
-
-func (c *SQLCompiler) compileSpatialDuckDB(node *Node, fn, prop string) (string, error) {
-	srid := node.SRID
-	if srid == 0 {
-		srid = 4326
-	}
-	ph := c.addArg(node.WKT)
-	geomExpr := fmt.Sprintf("ST_GeomFromText(%s)", ph)
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		geomExpr = fmt.Sprintf("ST_Transform(%s,'EPSG:%d','EPSG:%d')", geomExpr, srid, c.opts.SourceSRID)
-	}
-	return fmt.Sprintf("%s(%s,%s)", fn, prop, geomExpr), nil
-}
-
-func (c *SQLCompiler) compileDWithin(node *Node) (string, error) {
-	prop := c.quoteGeometryProperty(node.Property)
-	if c.opts.Dialect == DialectDuckDB {
-		return c.compileDWithinDuckDB(node, prop)
-	}
-	return c.compileDWithinPostgreSQL(node, prop)
-}
-
-func (c *SQLCompiler) compileDWithinPostgreSQL(node *Node, prop string) (string, error) {
-	srid := node.SRID
-	if srid == 0 {
-		srid = 4326
-	}
-	ewkt := fmt.Sprintf("SRID=%d;%s", srid, node.WKT)
-	ph := c.addArg(ewkt)
-	geomExpr := ph + "::geometry"
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		geomExpr = fmt.Sprintf("ST_Transform(%s,%d)", geomExpr, c.opts.SourceSRID)
-	}
-	distPh := c.addArg(node.Distance)
-	return fmt.Sprintf("ST_DWithin(%s,%s,%s)", prop, geomExpr, distPh), nil
-}
-
-func (c *SQLCompiler) compileDWithinDuckDB(node *Node, prop string) (string, error) {
-	srid := node.SRID
-	if srid == 0 {
-		srid = 4326
-	}
-	ph := c.addArg(node.WKT)
-	geomExpr := fmt.Sprintf("ST_GeomFromText(%s)", ph)
-	if c.opts.SourceSRID != 0 && c.opts.SourceSRID != srid {
-		geomExpr = fmt.Sprintf("ST_Transform(%s,'EPSG:%d','EPSG:%d')", geomExpr, srid, c.opts.SourceSRID)
-	}
-	distPh := c.addArg(node.Distance)
-	return fmt.Sprintf("ST_DWithin(%s,%s,%s)", prop, geomExpr, distPh), nil
+	return fmt.Sprintf("%s(%s,%s)", fn, prop, geom), nil
 }
 
 // Temporal predicates

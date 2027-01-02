@@ -30,24 +30,28 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+var ErrTileQuota = errors.New("tile exceeds persistent cache quota")
+
 var ErrRenderQueueFull = errors.New("tile render queue is full")
 
 // EngineRequest is the protocol-neutral request used by OGC API - Tiles,
 // WMTS, and cache jobs. Row and Column always use the OGC tile-matrix order.
 type EngineRequest struct {
-	Workspace *workspace.Workspace
-	Resource  *workspace.PublishedResource
-	TileType  string
-	MatrixSet string
-	Zoom      int
-	Column    int
-	Row       int
-	Format    string
-	Style     string
-	Time      string
-	Elevation string
-	UseCache  bool
-	Force     bool
+	Grid       GridSnapshot
+	GridDigest string
+	Workspace  *workspace.Workspace
+	Resource   *workspace.PublishedResource
+	TileType   string
+	MatrixSet  string
+	Zoom       int
+	Column     int
+	Row        int
+	Format     string
+	Style      string
+	Time       string
+	Elevation  string
+	UseCache   bool
+	Force      bool
 }
 
 type EngineResult struct {
@@ -123,13 +127,20 @@ func (e *Engine) Fetch(ctx context.Context, request EngineRequest) (*EngineResul
 	if request.Resource != nil && request.Resource.Archive != nil {
 		return e.fetchArchive(ctx, request)
 	}
-	identity, renderStyle, contentType, err := e.identity(request)
+	identity, renderStyle, contentType, err := e.identity(&request)
 	if err != nil {
 		return nil, err
 	}
 	request.Style = renderStyle
+	return e.fetchResolved(ctx, request, identity, contentType)
+}
+
+func (e *Engine) fetchResolved(ctx context.Context, request EngineRequest, identity tilecache.Identity, contentType string) (*EngineResult, error) {
 	_, dataPending := request.Workspace.DataCacheState()
 	cacheBypass := request.UseCache && (dataPending || !cacheParametersAllow(request))
+	if request.Force && (cacheBypass || !request.UseCache || e.persistent == nil) {
+		return nil, errors.New("tile is not eligible for persistent caching")
+	}
 	if cacheBypass {
 		request.UseCache = false
 		request.Force = false
@@ -148,7 +159,13 @@ func (e *Engine) Fetch(ctx context.Context, request EngineRequest) (*EngineResul
 		}
 	}
 
-	value, err, _ := e.renderGroup.Do(cacheFill.CoalescingKey(identity.CanonicalKey()), func() (any, error) {
+	flightKey := cacheFill.CoalescingKey(identity.CanonicalKey())
+	// A reseed must commit a fresh payload and cannot join an ordinary
+	// request which may return a hit or tolerate a skipped write.
+	if request.Force {
+		flightKey += "#force"
+	}
+	value, err, _ := e.renderGroup.Do(flightKey, func() (any, error) {
 		if request.UseCache && !request.Force {
 			if data, ok := e.getMemory(memoryKey); ok {
 				return data, nil
@@ -168,18 +185,26 @@ func (e *Engine) Fetch(ctx context.Context, request EngineRequest) (*EngineResul
 			return nil, renderErr
 		}
 		if request.UseCache {
-			e.setMemory(memoryKey, data, cacheFill)
 			if e.persistent != nil {
 				stored, writeErr := e.persistent.Put(context.WithoutCancel(ctx), identity, data, tilecache.Policy{
 					WorkspaceQuotaBytes: request.Workspace.Settings.OGCTilesAPI.Settings.PersistentCacheQuotaBytes,
 					ResourceQuotaBytes:  resourceQuota(request.Resource),
 				})
+				if request.Force {
+					if writeErr != nil {
+						return nil, writeErr
+					}
+					if !stored {
+						return nil, ErrTileQuota
+					}
+				}
 				if writeErr != nil {
 					e.logger.Warn("persistent tile cache write failed", "key", identity.CanonicalKey(), "error", writeErr)
 				} else if !stored {
 					e.logger.Debug("persistent tile cache skipped tile due to quota", "key", identity.CanonicalKey())
 				}
 			}
+			e.setMemory(memoryKey, data, cacheFill)
 		}
 		return data, nil
 	})
@@ -217,10 +242,70 @@ func allowedCacheValue(allowlist []string, value string, allowAnyWhenEmpty bool)
 	return slices.Contains(allowlist, value)
 }
 
+// JobTile binds a job's existence check, retries and writes to one identity.
+// A workspace's data revision can still advance during a chunk.
+type JobTile struct {
+	engine       *Engine
+	request      EngineRequest
+	identity     tilecache.Identity
+	contentType  string
+	dataRevision int64
+}
+
+var ErrJobTileChanged = errors.New("tile data changed during cache job")
+
+func (e *Engine) PrepareJobTile(request EngineRequest) (JobTile, error) {
+	if request.Workspace == nil || request.Resource == nil || request.Resource.Archive != nil {
+		return JobTile{}, errors.New("tile cache job requires a dynamic resource")
+	}
+	revision, pending := request.Workspace.DataCacheState()
+	if pending {
+		return JobTile{}, ErrJobTileChanged
+	}
+	id, name, contentType, err := e.identity(&request)
+	if err != nil {
+		return JobTile{}, err
+	}
+	request.Style = name
+	if request.Force && !cacheParametersAllow(request) {
+		return JobTile{}, errors.New("style or dimensions excluded by tile cache parameters")
+	}
+	t := JobTile{e, request, id, contentType, revision}
+	return t, t.Check()
+}
+
+func (t JobTile) Identity() tilecache.Identity { return t.identity }
+
+func (t JobTile) Check() error {
+	if revision, pending := t.request.Workspace.DataCacheState(); pending || revision != t.dataRevision {
+		return ErrJobTileChanged
+	}
+	return nil
+}
+
+func (t JobTile) Fetch(ctx context.Context) (*EngineResult, error) {
+	if err := t.Check(); err != nil {
+		return nil, err
+	}
+	return t.engine.fetchResolved(ctx, t.request, t.identity, t.contentType)
+}
+
+// Revision excludes coordinates, including the location-dependent Web
+// Mercator scale correction, so it remains constant across the whole job.
+func (t JobTile) Revision() string {
+	id := t.identity
+	id.Zoom, id.Column, id.Row = 0, 0, 0
+	if id.MatrixSet == TMSWebMercatorQuad {
+		id.StyleDigest = strings.TrimSuffix(id.StyleDigest, matrixScaleVersion)
+	}
+	digest := sha256.Sum256([]byte(id.CanonicalKey()))
+	return hex.EncodeToString(digest[:])
+}
+
 // ResolveIdentity validates a request and returns the exact durable cache key
 // components without reading or rendering the tile.
 func (e *Engine) ResolveIdentity(request EngineRequest) (tilecache.Identity, error) {
-	identity, _, _, err := e.identity(request)
+	identity, _, _, err := e.identity(&request)
 	return identity, err
 }
 
@@ -237,7 +322,7 @@ func (e *Engine) ResolveStyleName(ws *workspace.Workspace, resource *workspace.P
 	return name, err
 }
 
-func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, string, error) {
+func (e *Engine) identity(request *EngineRequest) (tilecache.Identity, string, string, error) {
 	if request.Workspace == nil || request.Resource == nil {
 		return tilecache.Identity{}, "", "", errors.New("tile request has no workspace or resource")
 	}
@@ -247,11 +332,18 @@ func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, st
 	if request.TileType != "map" && request.TileType != "vector" {
 		return tilecache.Identity{}, "", "", fmt.Errorf("unsupported tile type %q", request.TileType)
 	}
-	if err := ValidateTileCoords(request.MatrixSet, request.Zoom, request.Column, request.Row); err != nil {
+	matrixSet, err := request.Grid.resolve(request.MatrixSet)
+	if err != nil {
 		return tilecache.Identity{}, "", "", err
 	}
-	matrixSet, err := GetTileMatrixSetDefinition(request.MatrixSet)
-	if err != nil {
+	request.Grid = GridSnapshot{matrixSet}
+	if request.GridDigest != "" && matrixSet.cacheDigest != request.GridDigest {
+		return tilecache.Identity{}, "", "", errors.New("tile matrix set changed; replan the job")
+	}
+	if !request.Grid.Allows(request.Resource) {
+		return tilecache.Identity{}, "", "", errors.New("tile matrix set unavailable for resource")
+	}
+	if err := request.Grid.Validate(request.Zoom, request.Column, request.Row); err != nil {
 		return tilecache.Identity{}, "", "", err
 	}
 	if request.Zoom < e.cfg.Tiles.MinZoom || request.Zoom > e.cfg.Tiles.MaxZoom {
@@ -265,6 +357,7 @@ func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, st
 	format := request.Format
 	contentType := MediaTypeMVT
 	styleDigest, styleName := "", ""
+	hasFeatures := request.Resource.Kind == workspace.ResourceFeature
 	if request.TileType == "vector" {
 		if request.Resource.Kind != workspace.ResourceFeature {
 			return tilecache.Identity{}, "", "", errors.New("vector tiles require a feature layer")
@@ -284,7 +377,7 @@ func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, st
 			return tilecache.Identity{}, "", "", err
 		}
 		if request.Resource.Kind == workspace.ResourceGroup {
-			dependencies, dependencyErr := groupDependencyDigest(request.Workspace, request.Resource.Group, styleName, make(map[string]bool), 1)
+			dependencies, dependencyErr := groupDependencyDigest(request.Workspace, request.Resource.Group, styleName, make(map[string]bool), 1, &hasFeatures)
 			if dependencyErr != nil {
 				return tilecache.Identity{}, "", "", dependencyErr
 			}
@@ -296,9 +389,15 @@ func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, st
 		}
 	}
 	styleDigest += "#tms=" + matrixSet.cacheDigest
+	if matrixSet.srid != 3857 && matrixSet.srid != 4326 {
+		styleDigest += "#projection=" + request.Resource.ProjectionPlan().GridFingerprint
+	}
 	styleDigest += "#assets=" + request.Workspace.StyleAssetDigest
 	dataRevision, _ := request.Workspace.DataCacheState()
 	styleDigest += fmt.Sprintf("#data=%d", dataRevision)
+	if request.TileType == "map" && hasFeatures && matrixScaleChanged(request) {
+		styleDigest += matrixScaleVersion
+	}
 	if generation <= 0 {
 		generation = 1
 	}
@@ -317,6 +416,21 @@ func (e *Engine) identity(request EngineRequest) (tilecache.Identity, string, st
 		}
 	}
 	return identity, styleName, contentType, identity.Validate()
+}
+
+const matrixScaleVersion = "#matrix-scale=1"
+
+// Feature rules now use the matrix scale. Most Web Mercator tiles already
+// used metres, except where the old degree heuristic matched near the origin.
+func matrixScaleChanged(request *EngineRequest) bool {
+	if request.MatrixSet != TMSWebMercatorQuad {
+		return true
+	}
+	if request.Zoom < 19 { // no tile fits in the old latitude range
+		return false
+	}
+	b := webMercatorTileBBox(request.Zoom, request.Column, request.Row)
+	return b.MinX >= -180 && b.MaxX <= 180 && b.MinY >= -90 && b.MaxY <= 90
 }
 
 func (e *Engine) validateStyleExtensions(ws *workspace.Workspace, resource *workspace.PublishedResource, styleName string) error {
@@ -397,7 +511,7 @@ func resolvedStyle(ws *workspace.Workspace, resource *workspace.PublishedResourc
 	return name + "@" + hex.EncodeToString(hash[:16]), name, nil
 }
 
-func groupDependencyDigest(ws *workspace.Workspace, group *workspace.LayerGroup, inheritedStyle string, visiting map[string]bool, depth int) (string, error) {
+func groupDependencyDigest(ws *workspace.Workspace, group *workspace.LayerGroup, inheritedStyle string, visiting map[string]bool, depth int, hasFeatures *bool) (string, error) {
 	if ws == nil || group == nil || depth > 32 || visiting[group.PublicID] {
 		return "", errors.New("invalid layer group dependencies")
 	}
@@ -410,6 +524,9 @@ func groupDependencyDigest(ws *workspace.Workspace, group *workspace.LayerGroup,
 		if resource == nil {
 			return "", fmt.Errorf("layer group member %q does not exist", member.Resource)
 		}
+		if resource.Kind == workspace.ResourceFeature {
+			*hasFeatures = true
+		}
 		resourceID, generation, kind := resourceIdentity(resource)
 		style := member.Style
 		if inheritedStyle != "" {
@@ -421,7 +538,7 @@ func groupDependencyDigest(ws *workspace.Workspace, group *workspace.LayerGroup,
 		}
 		fmt.Fprintf(&value, "|%s:%s:%d:%s:%g:%s", kind, resourceID, generation, styleDigest, member.EffectiveOpacity(), member.Composite)
 		if resource.Kind == workspace.ResourceGroup {
-			nested, err := groupDependencyDigest(ws, resource.Group, renderStyle, visiting, depth+1)
+			nested, err := groupDependencyDigest(ws, resource.Group, renderStyle, visiting, depth+1, hasFeatures)
 			if err != nil {
 				return "", err
 			}
@@ -511,7 +628,7 @@ func (e *Engine) render(ctx context.Context, request EngineRequest) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		return e.generateCoverageMapTile(ctx, request.Workspace, resource, request.MatrixSet, request.Zoom, request.Column, request.Row, format, request.Style, request.Time, request.Elevation)
+		return e.generateCoverageMapTile(ctx, request.Workspace, resource, request.Grid.definition, request.Zoom, request.Column, request.Row, format, request.Style, request.Time, request.Elevation)
 	}
 	layer, service := resource.Layer, resource.Service
 	if layer == nil || service == nil || service.DataSource == nil {
@@ -523,15 +640,19 @@ func (e *Engine) render(ctx context.Context, request EngineRequest) ([]byte, err
 	}
 	limits := request.Workspace.Settings.OGCTilesAPI.Settings
 	if request.TileType == "vector" {
+		mvtGen := *e.mvtGen
+		mvtGen.grid = request.Grid
 		if sqlViewConfig != nil {
 			sqlDS, ok := service.DataSource.(datasource.SQLViewDataSource)
 			if !ok {
 				return nil, errors.New("data source does not support SQL views")
 			}
-			return e.mvtGen.GenerateSQLViewTileWithLimits(ctx, sqlDS, sqlViewConfig, layerInfo, request.MatrixSet, request.Zoom, request.Column, request.Row, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, layer.PublicID)
+			return mvtGen.GenerateSQLViewTileWithLimits(ctx, sqlDS, sqlViewConfig, layerInfo, request.MatrixSet, request.Zoom, request.Column, request.Row, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, layer.PublicID)
 		}
-		return e.mvtGen.GenerateTileWithLimits(ctx, service.DataSource, layerInfo, request.MatrixSet, request.Zoom, request.Column, request.Row, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, layer.PublicID)
+		return mvtGen.GenerateTileWithLimits(ctx, service.DataSource, layerInfo, request.MatrixSet, request.Zoom, request.Column, request.Row, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, layer.PublicID)
 	}
+	mapGen := *e.mapGen
+	mapGen.grid = request.Grid
 	format, err := ParseTileFormat(request.Format)
 	if err != nil {
 		return nil, err
@@ -548,9 +669,9 @@ func (e *Engine) render(ctx context.Context, request EngineRequest) ([]byte, err
 		if !ok {
 			return nil, errors.New("data source does not support SQL views")
 		}
-		return e.mapGen.GenerateSQLViewTileWithFilterLimits(ctx, sqlDS, sqlViewConfig, layerInfo, request.Workspace, request.MatrixSet, request.Zoom, request.Column, request.Row, format, request.Style, layer.PublicID, true, nil, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, dimensionFilter)
+		return mapGen.GenerateSQLViewTileWithFilterLimits(ctx, sqlDS, sqlViewConfig, layerInfo, request.Workspace, request.MatrixSet, request.Zoom, request.Column, request.Row, format, request.Style, layer.PublicID, true, nil, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, dimensionFilter)
 	}
-	return e.mapGen.GenerateTileWithFilterLimits(ctx, service.DataSource, layerInfo, request.Workspace, request.MatrixSet, request.Zoom, request.Column, request.Row, format, request.Style, layer.PublicID, true, nil, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, dimensionFilter)
+	return mapGen.GenerateTileWithFilterLimits(ctx, service.DataSource, layerInfo, request.Workspace, request.MatrixSet, request.Zoom, request.Column, request.Row, format, request.Style, layer.PublicID, true, nil, limits.MaxFeatures, limits.MaxVertices, limits.MaxTileBytes, dimensionFilter)
 }
 
 func (e *Engine) renderFeatureMetatile(ctx context.Context, request EngineRequest, source datasource.DataSource, layer *workspace.Layer, layerInfo *datasource.LayerInfo, sqlViewConfig *datasource.SQLViewConfig, format TileFormat, filter string) ([]byte, error) {
@@ -558,10 +679,7 @@ func (e *Engine) renderFeatureMetatile(ctx context.Context, request EngineReques
 	factor, gutter := max(1, policy.MetatileFactor), max(0, policy.GutterPixels)
 	factor = min(factor, max(1, e.cfg.Tiles.MaxMetatileFactor))
 	gutter = min(gutter, max(0, e.cfg.Tiles.MaxGutterPixels))
-	definition, err := GetTileMatrixSetDefinition(request.MatrixSet)
-	if err != nil {
-		return nil, err
-	}
+	definition := request.Grid.definition
 	matrix := matrixForZoom(definition, request.Zoom)
 	if matrix == nil {
 		return nil, errors.New("tile matrix is unavailable")
@@ -570,28 +688,17 @@ func (e *Engine) renderFeatureMetatile(ctx context.Context, request EngineReques
 	startRow := request.Row / factor * factor
 	endColumn := min(startColumn+factor-1, matrix.MatrixWidth-1)
 	endRow := min(startRow+factor-1, matrix.MatrixHeight-1)
-	nativeStart, err := TileBBox(request.MatrixSet, request.Zoom, startColumn, startRow)
+	nativeStart, err := request.Grid.Bounds(request.Zoom, startColumn, startRow)
 	if err != nil {
 		return nil, err
 	}
-	nativeEnd, err := TileBBox(request.MatrixSet, request.Zoom, endColumn, endRow)
-	if err != nil {
-		return nil, err
-	}
-	wgsStart, err := TileBBoxWGS84(request.MatrixSet, request.Zoom, startColumn, startRow)
-	if err != nil {
-		return nil, err
-	}
-	wgsEnd, err := TileBBoxWGS84(request.MatrixSet, request.Zoom, endColumn, endRow)
+	nativeEnd, err := request.Grid.Bounds(request.Zoom, endColumn, endRow)
 	if err != nil {
 		return nil, err
 	}
 	nativePadX := (nativeStart.MaxX - nativeStart.MinX) * float64(gutter) / 256
 	nativePadY := (nativeStart.MaxY - nativeStart.MinY) * float64(gutter) / 256
-	wgsPadX := (wgsStart.MaxX - wgsStart.MinX) * float64(gutter) / 256
-	wgsPadY := (wgsStart.MaxY - wgsStart.MinY) * float64(gutter) / 256
 	nativeBounds := &TileBounds{MinX: nativeStart.MinX - nativePadX, MinY: nativeEnd.MinY - nativePadY, MaxX: nativeEnd.MaxX + nativePadX, MaxY: nativeStart.MaxY + nativePadY}
-	wgsBounds := &TileBounds{MinX: wgsStart.MinX - wgsPadX, MinY: wgsEnd.MinY - wgsPadY, MaxX: wgsEnd.MaxX + wgsPadX, MaxY: wgsStart.MaxY + wgsPadY}
 	columns, rows := endColumn-startColumn+1, endRow-startRow+1
 	width, height := columns*256+2*gutter, rows*256+2*gutter
 	limited := *e.mapGen
@@ -621,7 +728,7 @@ func (e *Engine) renderFeatureMetatile(ctx context.Context, request EngineReques
 			return source.QueryWKB(queryCtx, layer.SourceLayer, params)
 		}
 	}
-	data, err := limited.generateRegion(ctx, source, layerInfo, request.Workspace, nativeBounds, wgsBounds, GetTMSSRID(request.MatrixSet), width, height, format, request.Style, layer.PublicID, true, nil, override)
+	data, err := limited.generateRegion(ctx, source, layerInfo, request.Workspace, nativeBounds, definition.srid, matrix.ScaleDenominator, width, height, format, request.Style, layer.PublicID, true, nil, override)
 	if err != nil {
 		return nil, err
 	}
@@ -661,7 +768,7 @@ func (e *Engine) renderLayerGroup(ctx context.Context, request EngineRequest, vi
 	}
 	visiting[group.PublicID] = true
 	defer delete(visiting, group.PublicID)
-	bounds, err := TileBBox(request.MatrixSet, request.Zoom, request.Column, request.Row)
+	bounds, err := request.Grid.Bounds(request.Zoom, request.Column, request.Row)
 	if err != nil {
 		return nil, err
 	}

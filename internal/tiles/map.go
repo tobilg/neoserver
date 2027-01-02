@@ -26,6 +26,7 @@ import (
 
 // MapTileGenerator generates raster map tiles.
 type MapTileGenerator struct {
+	grid           GridSnapshot
 	tileSize       int
 	maxFeatures    int
 	maxVertices    int
@@ -137,35 +138,44 @@ func (g *MapTileGenerator) generateTile(
 	tms string, z, x, y int, format TileFormat, styleName, styleLayerName string, transparent bool, bgColor color.Color,
 	override renderQuery,
 ) ([]byte, error) {
-	// Get tile bounds in the native CRS
-	bounds, err := TileBBox(tms, z, x, y)
+	d, err := g.grid.resolve(tms)
 	if err != nil {
 		return nil, err
 	}
-
-	// Get WGS84 bounds for querying
-	wgsBounds, err := TileBBoxWGS84(tms, z, x, y)
+	bounds, err := d.bounds(z, x, y)
 	if err != nil {
 		return nil, err
 	}
-	return g.generateRegion(ctx, ds, layer, ws, bounds, wgsBounds, GetTMSSRID(tms), g.tileSize, g.tileSize, format, styleName, styleLayerName, transparent, bgColor, override)
+	m := matrixForZoom(d, z)
+	if m == nil {
+		return nil, fmt.Errorf("unknown tile matrix %d", z)
+	}
+	return g.generateRegion(ctx, ds, layer, ws, bounds, d.srid, m.ScaleDenominator, g.tileSize, g.tileSize, format, styleName, styleLayerName, transparent, bgColor, override)
 }
 
 func (g *MapTileGenerator) generateRegion(
 	ctx context.Context, ds datasource.DataSource, layer *datasource.LayerInfo, ws *workspace.Workspace,
-	bounds, wgsBounds *TileBounds, outputSRID, width, height int, format TileFormat, styleName, styleLayerName string,
+	bounds *TileBounds, outputSRID int, scale float64, width, height int, format TileFormat, styleName, styleLayerName string,
 	transparent bool, bgColor color.Color, override renderQuery,
 ) ([]byte, error) {
 
+	// Keep the legacy Web Mercator query convention. Transform the
+	// complete padded rectangle once so gutter rows follow Mercator latitude.
+	queryBounds, querySRID := bounds, outputSRID
+	if outputSRID == 3857 {
+		queryBounds, querySRID = mercatorBoundsToWGS84(bounds), 4326
+		queryBounds.MinX = max(-180, queryBounds.MinX)
+		queryBounds.MaxX = min(180, queryBounds.MaxX)
+	}
 	// Query features within the tile bounds
 	params := datasource.QueryParams{
 		BBox: &datasource.BBox{
-			MinX: wgsBounds.MinX,
-			MinY: wgsBounds.MinY,
-			MaxX: wgsBounds.MaxX,
-			MaxY: wgsBounds.MaxY,
+			MinX: queryBounds.MinX,
+			MinY: queryBounds.MinY,
+			MaxX: queryBounds.MaxX,
+			MaxY: queryBounds.MaxY,
 		},
-		BBoxSRID:   4326,
+		BBoxSRID:   querySRID,
 		OutputSRID: outputSRID,
 		Limit:      g.maxFeatures + 1,
 	}
@@ -218,7 +228,7 @@ func (g *MapTileGenerator) generateRegion(
 		MaxX: bounds.MaxX,
 		MaxY: bounds.MaxY,
 	}
-	transform := renderer.NewTransform(bbox, width, height)
+	transform := renderer.NewGridTransform(bbox, width, height, scale)
 
 	// Create renderer
 	mapRenderer := renderer.NewMapRenderer(transform, transparent, bgColor)

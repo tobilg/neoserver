@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/filter"
 	"github.com/tobilg/neoserver/internal/gdalmd"
 )
 
@@ -224,7 +225,7 @@ func (c *fesCompiler) compileBBOX(bbox *FESBBOX) (string, error) {
 		return "", fmt.Errorf("invalid BBOX envelope")
 	}
 
-	srid, swap, err := inputGeometryCRS(bbox.Envelope.SrsName, c.sourceSRID)
+	srid, swap, err := c.geometryCRS(bbox.Envelope.SrsName)
 	if err != nil {
 		return "", err
 	}
@@ -260,16 +261,16 @@ func (c *fesCompiler) compileBBOX(bbox *FESBBOX) (string, error) {
 		coordinates[0], coordinates[1] = coordinates[1], coordinates[0]
 		coordinates[2], coordinates[3] = coordinates[3], coordinates[2]
 	}
-	for _, n := range coordinates {
-		c.args = append(c.args, n)
+	dialect := c.dialect
+	if dialect == "" {
+		dialect = datasource.SQLPostGIS
 	}
-	envelope := fmt.Sprintf("ST_MakeEnvelope($%d, $%d, $%d, $%d, %d)", c.paramIdx, c.paramIdx+1, c.paramIdx+2, c.paramIdx+3, srid)
-	if c.dialect == datasource.SQLDuckDB {
-		envelope = fmt.Sprintf("ST_MakeEnvelope($%d, $%d, $%d, $%d)", c.paramIdx, c.paramIdx+1, c.paramIdx+2, c.paramIdx+3)
+	sql, args, next, err := datasource.BBoxPredicate(dialect, c.column(geomCol), c.sourceSRID, srid, c.paramIdx, &datasource.BBox{MinX: coordinates[0], MinY: coordinates[1], MaxX: coordinates[2], MaxY: coordinates[3]})
+	if err != nil {
+		return "", err
 	}
-	sql := fmt.Sprintf("ST_Intersects(%s, %s)", c.column(geomCol), c.transformGeometry(envelope, srid))
-
-	c.paramIdx += 4
+	c.paramIdx = next
+	c.args = append(c.args, args...)
 	return sql, nil
 }
 
@@ -296,6 +297,10 @@ func (c *fesCompiler) compileSpatial(spatial *FESSpatial, function string) (stri
 		return "", err
 	}
 
+	geomWKT, err = filter.DensifyWKT(geomWKT, geomSRID, c.sourceSRID)
+	if err != nil {
+		return "", err
+	}
 	c.args = append(c.args, geomWKT)
 
 	sql := fmt.Sprintf("%s(%s, %s)", function, c.column(geomCol), c.geometryLiteral(c.paramIdx, geomSRID))
@@ -446,7 +451,7 @@ func (c *fesCompiler) buildGeometry(spatial *FESSpatial) (string, int, error) {
 	case spatial.Envelope != nil:
 		srsName = spatial.Envelope.SrsName
 	}
-	srid, swap, err := inputGeometryCRS(srsName, c.sourceSRID)
+	srid, swap, err := c.geometryCRS(srsName)
 	if err != nil {
 		return "", 0, err
 	}
@@ -1025,4 +1030,12 @@ func (c *fesCompiler) compileAnyInteracts(anyInteracts *FESTemporalAnyInteracts)
 		Locator: "filter",
 		Message: "AnyInteracts requires TimeInstant or TimePeriod",
 	}
+}
+
+func (c *fesCompiler) geometryCRS(value string) (int, bool, error) {
+	srid, swap, err := inputGeometryCRS(value, c.sourceSRID)
+	if c.plan.HasReadPolicy() && (err != nil || !supportsRead(c.plan, c.sourceSRID, srid)) {
+		return 0, false, unsupportedRead("filter")
+	}
+	return srid, swap, err
 }

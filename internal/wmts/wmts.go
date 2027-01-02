@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -112,7 +113,14 @@ func (h *handler) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	base := h.baseURL(r, ws.Name)
 	capabilities := capabilitiesFor(ws)
-	resources := ws.VisibleResources(workspaceRole(r, ws.ID))
+	resources := slices.DeleteFunc(ws.VisibleResources(workspaceRole(r, ws.ID)), func(r *workspace.PublishedResource) bool {
+		for _, id := range capabilities.TileMatrixSets {
+			if availableGrid(ws, tiles.Snapshot(id), r) {
+				return false
+			}
+		}
+		return true
+	})
 	for _, res := range ws.VisibleArchives(workspaceRole(r, ws.ID)) {
 		if _, ok := tiles.ArchiveProfile(ws, res, h.cfg.Tiles, true); ok {
 			resources = append(resources, res)
@@ -189,6 +197,7 @@ func (h *handler) legend(w http.ResponseWriter, r *http.Request) {
 }
 
 type tileRequest struct {
+	grid                                     tiles.GridSnapshot
 	Version, Layer, Style, Format, MatrixSet string
 	Time, Elevation                          string
 	Matrix, Row, Column                      int
@@ -234,7 +243,7 @@ func parseTileCoordinates(request *tileRequest, matrix, row, column string) {
 	}{{matrix, "TileMatrix", &request.Matrix}, {row, "TileRow", &request.Row}, {column, "TileCol", &request.Column}}
 	for _, coordinate := range coordinates {
 		value, err := strconv.Atoi(coordinate.raw)
-		if err != nil {
+		if err != nil || coordinate.locator == "TileMatrix" && strconv.Itoa(value) != coordinate.raw {
 			if request.InvalidParameter == "" {
 				request.InvalidParameter = coordinate.locator
 			}
@@ -245,6 +254,7 @@ func parseTileCoordinates(request *tileRequest, matrix, row, column string) {
 }
 
 func (h *handler) getTile(w http.ResponseWriter, r *http.Request, request tileRequest) {
+	request.grid = tiles.Snapshot(request.MatrixSet)
 	ws, resource, tileType, ok := h.validateTileRequest(w, r, request)
 	if !ok {
 		return
@@ -253,7 +263,7 @@ func (h *handler) getTile(w http.ResponseWriter, r *http.Request, request tileRe
 		return
 	}
 	result, err := h.engine.Fetch(r.Context(), tiles.EngineRequest{
-		Workspace: ws, Resource: resource, TileType: tileType, MatrixSet: request.MatrixSet,
+		Grid: request.grid, Workspace: ws, Resource: resource, TileType: tileType, MatrixSet: request.MatrixSet,
 		Zoom: request.Matrix, Column: request.Column, Row: request.Row,
 		Format: request.Format, Style: request.Style, UseCache: ws.Settings.OGCTilesAPI.Settings.CacheEnabled,
 		Time: request.Time, Elevation: request.Elevation,
@@ -312,6 +322,7 @@ func (h *handler) restFeatureInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) getFeatureInfo(w http.ResponseWriter, r *http.Request, request featureInfoRequest) {
+	request.grid = tiles.Snapshot(request.MatrixSet)
 	ws, resource, _, ok := h.validateTileRequest(w, r, request.tileRequest)
 	if !ok {
 		return
@@ -331,14 +342,18 @@ func (h *handler) getFeatureInfo(w http.ResponseWriter, r *http.Request, request
 		h.exception(w, http.StatusBadRequest, "InvalidParameterValue", "infoformat", "unsupported feature info format")
 		return
 	}
-	bounds, _ := tiles.TileBBox(request.MatrixSet, request.Matrix, request.Column, request.Row)
+	bounds, err := request.grid.Bounds(request.Matrix, request.Column, request.Row)
+	if err != nil {
+		h.exception(w, 400, "InvalidParameterValue", "TileMatrix", "invalid tile matrix")
+		return
+	}
 	pixelX := (bounds.MaxX - bounds.MinX) / 256
 	pixelY := (bounds.MaxY - bounds.MinY) / 256
 	properties, err := wms.QueryResourceFeatureInfo(r.Context(), ws, resource, wms.PointFeatureInfoRequest{
 		X:         bounds.MinX + (float64(request.I)+0.5)*pixelX,
 		Y:         bounds.MaxY - (float64(request.J)+0.5)*pixelY,
-		PixelSize: max(pixelX, pixelY), CRS: fmt.Sprintf("EPSG:%d", tiles.GetTMSSRID(request.MatrixSet)),
-		SRID: tiles.GetTMSSRID(request.MatrixSet), FeatureCount: h.cfg.WMTS.MaxFeatureInfoResults,
+		PixelSize: max(pixelX, pixelY), CRS: fmt.Sprintf("EPSG:%d", request.grid.SRID()),
+		SRID: request.grid.SRID(), FeatureCount: h.cfg.WMTS.MaxFeatureInfoResults,
 		Time: request.Time, Elevation: request.Elevation,
 	})
 	if err != nil {
@@ -371,17 +386,11 @@ func (h *handler) validateTileRequest(w http.ResponseWriter, r *http.Request, re
 		h.exception(w, http.StatusBadRequest, "InvalidParameterValue", "TileMatrixSet", "tile matrix set is not enabled")
 		return nil, nil, "", false
 	}
-	definition, err := tiles.GetTileMatrixSetDefinition(request.MatrixSet)
-	var matrix *tiles.TileMatrix
-	if err == nil {
-		for i := range definition.TileMatrices {
-			if definition.TileMatrices[i].ID == strconv.Itoa(request.Matrix) {
-				matrix = &definition.TileMatrices[i]
-				break
-			}
-		}
+	if request.grid.SRID() == 0 {
+		request.grid = tiles.Snapshot(request.MatrixSet)
 	}
-	if matrix == nil || request.Matrix < h.cfg.Tiles.MinZoom || request.Matrix > h.cfg.Tiles.MaxZoom {
+	matrix, found := request.grid.Matrix(request.Matrix)
+	if !found || request.Matrix < h.cfg.Tiles.MinZoom || request.Matrix > h.cfg.Tiles.MaxZoom {
 		h.exception(w, http.StatusBadRequest, "InvalidParameterValue", "TileMatrix", "tile matrix is not enabled")
 		return nil, nil, "", false
 	}
@@ -396,6 +405,10 @@ func (h *handler) validateTileRequest(w http.ResponseWriter, r *http.Request, re
 	resource := ws.TileResource(request.Layer)
 	if resource == nil || !resourceVisible(ws, resource, workspaceRole(r, ws.ID)) {
 		h.exception(w, http.StatusBadRequest, "InvalidParameterValue", "layer", "layer is not available")
+		return nil, nil, "", false
+	}
+	if !request.grid.Allows(resource) && resource.Archive == nil {
+		h.exception(w, 400, "InvalidParameterValue", "TileMatrixSet", "tile matrix set unavailable for layer")
 		return nil, nil, "", false
 	}
 	if resource.Archive != nil {
@@ -418,7 +431,7 @@ func (h *handler) validateTileRequest(w http.ResponseWriter, r *http.Request, re
 		}
 	}
 	if ws.Settings.WMTS.TileMatrixLimitsEnabled {
-		if limits, ok := resourceMatrixLimits(resource, request.MatrixSet, *matrix); ok {
+		if limits, ok := snapshotLimits(resource, request.grid, matrix); ok {
 			if request.Row < limits.minRow || request.Row > limits.maxRow {
 				h.exception(w, 400, "TileOutOfRange", "TileRow", "tile row is outside the layer extent")
 				return nil, nil, "", false
@@ -755,6 +768,9 @@ func writeLayer(document *bytes.Buffer, base string, ws *workspace.Workspace, re
 	}
 	writeDimensions(document, resource)
 	for _, matrixSet := range capabilities.TileMatrixSets {
+		if !availableGrid(ws, tiles.Snapshot(matrixSet), resource) {
+			continue
+		}
 		document.WriteString(`<TileMatrixSetLink><TileMatrixSet>`)
 		xmlText(document, matrixSet)
 		document.WriteString(`</TileMatrixSet>`)

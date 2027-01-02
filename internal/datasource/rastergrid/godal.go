@@ -118,8 +118,7 @@ func WarpDataset(ds *godal.Dataset, request datasource.CoverageRenderRequest, ba
 }
 
 // NativeWindow returns the clipped source pixel window covering the target
-// request. Nine transformed points provide a modest densification for curved
-// projected bounds.
+// request, including curved projected bounds.
 func NativeWindow(info *datasource.CoverageInfo, request datasource.CoverageRenderRequest) (datasource.CoverageWindow, bool, error) {
 	if info == nil {
 		return datasource.CoverageWindow{}, false, fmt.Errorf("coverage metadata is missing")
@@ -128,34 +127,11 @@ func NativeWindow(info *datasource.CoverageInfo, request datasource.CoverageRend
 	if err != nil {
 		return datasource.CoverageWindow{}, false, err
 	}
-	xs := []float64{request.BBox[0], request.BBox[2], request.BBox[2], request.BBox[0], (request.BBox[0] + request.BBox[2]) / 2, request.BBox[2], (request.BBox[0] + request.BBox[2]) / 2, request.BBox[0], (request.BBox[0] + request.BBox[2]) / 2}
-	ys := []float64{request.BBox[1], request.BBox[1], request.BBox[3], request.BBox[3], request.BBox[1], (request.BBox[1] + request.BBox[3]) / 2, request.BBox[3], (request.BBox[1] + request.BBox[3]) / 2, (request.BBox[1] + request.BBox[3]) / 2}
-	if targetEPSG != info.SRID {
-		sourceRef, e := godal.NewSpatialRefFromEPSG(targetEPSG)
-		if e != nil {
-			return datasource.CoverageWindow{}, false, e
-		}
-		defer sourceRef.Close()
-		destRef, e := godal.NewSpatialRefFromEPSG(info.SRID)
-		if e != nil {
-			return datasource.CoverageWindow{}, false, e
-		}
-		defer destRef.Close()
-		transform, e := godal.NewTransform(sourceRef, destRef)
-		if e != nil {
-			return datasource.CoverageWindow{}, false, e
-		}
-		defer transform.Close()
-		success := make([]bool, len(xs))
-		if e := transform.TransformEx(xs, ys, nil, success); e != nil {
-			return datasource.CoverageWindow{}, false, e
-		}
-		for _, ok := range success {
-			if !ok {
-				return datasource.CoverageWindow{}, false, fmt.Errorf("cannot transform requested raster bounds")
-			}
-		}
+	bounds, err := transformGridBounds(request.BBox, targetEPSG, info.SRID)
+	if err != nil {
+		return datasource.CoverageWindow{}, false, err
 	}
+	xs, ys := [2]float64{bounds[0], bounds[2]}, [2]float64{bounds[1], bounds[3]}
 	minPX, minPY := math.Inf(1), math.Inf(1)
 	maxPX, maxPY := math.Inf(-1), math.Inf(-1)
 	for i := range xs {
@@ -187,47 +163,24 @@ func TransformBBox(bbox [4]float64, sourceCRS, targetCRS string) ([4]float64, er
 	if err != nil {
 		return [4]float64{}, err
 	}
+	return transformGridBounds(bbox, sourceEPSG, targetEPSG)
+}
+
+// Native grids already use dataset XY, even when their axis conventions
+// aren't supported for reprojection (e.g. polar stereographic EPSG:3413).
+func transformGridBounds(bbox [4]float64, sourceEPSG, targetEPSG int) ([4]float64, error) {
 	if sourceEPSG == targetEPSG {
+		for _, v := range bbox {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return [4]float64{}, fmt.Errorf("nonfinite coordinate")
+			}
+		}
+		if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
+			return [4]float64{}, fmt.Errorf("invalid bounding box")
+		}
 		return bbox, nil
 	}
-	sourceRef, err := godal.NewSpatialRefFromEPSG(sourceEPSG)
-	if err != nil {
-		return [4]float64{}, err
-	}
-	defer sourceRef.Close()
-	targetRef, err := godal.NewSpatialRefFromEPSG(targetEPSG)
-	if err != nil {
-		return [4]float64{}, err
-	}
-	defer targetRef.Close()
-	transform, err := godal.NewTransform(sourceRef, targetRef)
-	if err != nil {
-		return [4]float64{}, err
-	}
-	defer transform.Close()
-	const segments = 16
-	xs := make([]float64, 0, (segments+1)*4)
-	ys := make([]float64, 0, (segments+1)*4)
-	for i := 0; i <= segments; i++ {
-		t := float64(i) / segments
-		x := bbox[0] + t*(bbox[2]-bbox[0])
-		y := bbox[1] + t*(bbox[3]-bbox[1])
-		xs = append(xs, x, x, bbox[0], bbox[2])
-		ys = append(ys, bbox[1], bbox[3], y, y)
-	}
-	success := make([]bool, len(xs))
-	if err := transform.TransformEx(xs, ys, nil, success); err != nil {
-		return [4]float64{}, err
-	}
-	result := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
-	for i, ok := range success {
-		if !ok || math.IsNaN(xs[i]) || math.IsNaN(ys[i]) || math.IsInf(xs[i], 0) || math.IsInf(ys[i], 0) {
-			return [4]float64{}, fmt.Errorf("cannot transform coverage bounds")
-		}
-		result[0], result[2] = math.Min(result[0], xs[i]), math.Max(result[2], xs[i])
-		result[1], result[3] = math.Min(result[1], ys[i]), math.Max(result[3], ys[i])
-	}
-	return result, nil
+	return crs.TransformBounds(bbox, sourceEPSG, targetEPSG)
 }
 
 func EmptyGrid(request datasource.CoverageRenderRequest, bands []int, info []datasource.CoverageBand) *datasource.CoverageRenderGrid {
@@ -265,4 +218,14 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// AlignedAxis checks signed pixel size and grid phase. The tolerance is in
+// pixels, so projected and geographic grids use the same test.
+func AlignedAxis(origin, step, otherOrigin, otherStep float64) bool {
+	if step == 0 || !(math.Abs(otherStep/step-1) <= 1e-10) {
+		return false
+	}
+	offset := (otherOrigin - origin) / step
+	return math.Abs(offset-math.Round(offset)) <= 1e-6
 }

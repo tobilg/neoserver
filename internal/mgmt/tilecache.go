@@ -29,6 +29,8 @@ func (h *handler) createTileCacheJob(w http.ResponseWriter, r *http.Request) {
 	if principal, ok := identity.FromContext(r.Context()); ok && principal != nil {
 		createdBy = principal.Subject
 	}
+	gridChangeMu.RLock()
+	defer gridChangeMu.RUnlock()
 	job, err := h.tileJobs.Create(r.Context(), workspaceID, createdBy, request)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "Invalid tile cache job", err.Error())
@@ -183,4 +185,27 @@ func (h *handler) getPersistentTileCacheStats(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (h *handler) estimateTileCacheJob(w http.ResponseWriter, r *http.Request) {
+	if h.tileJobs == nil {
+		writeError(w, http.StatusServiceUnavailable, "Persistent cache unavailable", "enable PersistentCache to run tile cache jobs")
+		return
+	}
+	workspaceID, err := h.resolveWorkspaceIDForSettings(r.Context(), chi.URLParam(r, "workspace"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "Not Found", "workspace not found")
+		return
+	}
+	var request tilecache.JobRequest
+	if readJSON(r, &request) != nil {
+		writeError(w, http.StatusBadRequest, "Bad Request", "invalid JSON")
+		return
+	}
+	estimate, err := h.tileJobs.Estimate(r.Context(), workspaceID, request)
+	if err != nil {
+		writeError(w, 422, "Invalid tile cache job", err.Error())
+		return
+	}
+	writeJSON(w, 200, estimate)
 }

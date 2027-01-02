@@ -86,7 +86,11 @@ func parseSubset(raw string) (axisSubset, error) {
 	}
 	parse := func(value string) (float64, error) {
 		value = strings.Trim(strings.TrimSpace(value), `"'`)
-		return strconv.ParseFloat(value, 64)
+		n, err := strconv.ParseFloat(value, 64)
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, fmt.Errorf("non-finite subset coordinate")
+		}
+		return n, err
 	}
 	var err error
 	result.low, err = parse(parts[0])

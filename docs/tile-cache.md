@@ -90,11 +90,11 @@ Time/elevation values are exact bounded allowlists. A map tile outside a configu
 
 For feature map tiles, a factor greater than one aligns a larger render to the tile grid, expands it by the gutter, and crops the requested 256-pixel tile after rendering. This reduces label and symbol seams. Vector tiles are not metatiled, and coverage/group portrayal currently continues to render one tile at a time.
 
-Custom global matrix sets are managed at `/api/v1/tile-matrix-sets`. They are persisted with revision/digest metadata and shared by OGC API Tiles, WMTS, and seed validation. Built-ins are immutable; custom grids currently use a top-left origin and EPSG:3857 or CRS84 so native and WGS84 query bounds remain deterministic.
+Custom global matrix sets are managed at `/api/v1/tile-matrix-sets`. They are persisted with revision/digest metadata and shared by OGC API Tiles, WMTS, and seed validation. Built-ins are immutable. See [regional grids](projections.md#add-a-regional-grid) for the projected metre profile, update checks and job revision handling.
 
 ## Seed, reseed, and truncate jobs
 
-Create a seed job. Bounds are optional when publication persisted a native extent; neoserver transforms EPSG-referenced native extents to the selected tile matrix set. Explicit bounds require an EPSG:4326 or EPSG:3857 CRS.
+Create a seed job. Bounds are optional when publication persisted a native extent; neoserver transforms EPSG-referenced native extents to the selected tile matrix set. Supply explicit bounds in increasing XY order with a recognized horizontal CRS. Review the tile count with POST to the jobs route plus `/estimate` before seeding.
 
 ~~~bash
 curl -X POST \

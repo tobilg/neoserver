@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/query"
 )
 
@@ -212,6 +213,9 @@ func (e *RequestError) Error() string {
 
 // GetFeatureRequest represents a parsed GetFeature request.
 type GetFeatureRequest struct {
+	queries           []GetFeatureRequest
+	plan              *projection.Plan
+	filterSRID        int // explicit srsName or native, independent of output defaults
 	Version           string
 	TypeNames         []string
 	SrsName           string

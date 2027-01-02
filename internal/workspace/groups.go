@@ -31,8 +31,9 @@ func (r *Registry) CreateLayerGroup(ctx context.Context, workspaceID string, inp
 		return nil, err
 	}
 	ws.Groups[created.PublicID] = runtimeLayerGroup(created)
+	r.rebuildGroups(ws)
 	r.invalidateWorkspaceCache(workspaceID)
-	return runtimeLayerGroup(created), nil
+	return cloneMetadata(ws.Groups[created.PublicID]), nil
 }
 
 func (r *Registry) UpdateLayerGroup(ctx context.Context, workspaceID, id string, input store.UpdateLayerGroupInput, maxDepth int) (*LayerGroup, error) {
@@ -89,8 +90,9 @@ func (r *Registry) UpdateLayerGroup(ctx context.Context, workspaceID, id string,
 	}
 	delete(ws.Groups, existing.PublicID)
 	ws.Groups[updated.PublicID] = runtimeLayerGroup(updated)
+	r.rebuildGroups(ws)
 	r.invalidateWorkspaceCache(workspaceID)
-	return runtimeLayerGroup(updated), nil
+	return cloneMetadata(ws.Groups[updated.PublicID]), nil
 }
 
 func (r *Registry) DeleteLayerGroup(ctx context.Context, workspaceID, id string) error {
@@ -124,6 +126,7 @@ func (r *Registry) DeleteLayerGroup(ctx context.Context, workspaceID, id string)
 		return err
 	}
 	delete(ws.Groups, existing.PublicID)
+	ws.forgetProjection("group", id)
 	r.invalidateWorkspaceCache(workspaceID)
 	return nil
 }

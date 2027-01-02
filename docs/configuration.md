@@ -226,6 +226,7 @@ IDColumn = "id"
 GeometryColumn = "geom"
 PropertiesInclude = ["name", "height"]
 CrsDefault = 4326
+# Legacy field. Configure published projections in workspace settings.
 CrsAllowed = [4326, 3857]
 ~~~
 

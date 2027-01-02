@@ -1,3 +1,5 @@
+import { useListWorkspaceTileMatrixSets } from "@/api/generated/tile-matrix-sets/tile-matrix-sets";
+import { TileInspector } from "./TileInspector";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -101,6 +103,13 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
   const root = basePath + "/workspaces/" + encodeURIComponent(workspace);
   const summary = useGetWorkspaceSummary(workspace);
   const catalog = useCatalogChoices(workspace);
+  const tilesEnabled =
+    config?.services?.tiles === true &&
+    summary.data?.protocols?.ogc_tiles === true;
+  const gridQuery = useListWorkspaceTileMatrixSets(workspace, undefined, {
+    query: { enabled: tilesEnabled, retry: false },
+  });
+  const grids = gridQuery.data?.tile_matrix_sets;
   const active = {
     geojson:
       config?.services?.ogcapi !== false &&
@@ -108,8 +117,8 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
     wms:
       config?.services?.wms === true && summary.data?.protocols?.wms === true,
     tiles:
-      config?.services?.tiles === true &&
-      summary.data?.protocols?.ogc_tiles === true,
+      tilesEnabled &&
+      (grids?.some((grid) => grid.id === "WebMercatorQuad") ?? true),
   };
   const collections = useQuery({
     queryKey: [root + "/ogc/collections"],
@@ -1076,6 +1085,30 @@ function WorkspacePreview({ workspace }: { workspace: string }) {
           void summary.refetch();
         }}
       />
+      {tilesEnabled && (
+        <QueryError
+          error={gridQuery.error}
+          retry={gridQuery.refetch}
+          context="Tile grids could not be loaded"
+        />
+      )}
+      {tilesEnabled &&
+        grids?.some(
+          (grid) =>
+            grid.id !== "WebMercatorQuad" && grid.id !== "WorldCRS84Quad",
+        ) && (
+          <TileInspector
+            grids={[...grids].sort(
+              (a, b) =>
+                Number(a.id === "WebMercatorQuad") -
+                Number(b.id === "WebMercatorQuad"),
+            )}
+            resources={catalog.resources}
+            root={root}
+            selected={entries[0]?.id}
+            wmts={!!config?.services?.wmts && !!summary.data?.protocols?.wmts}
+          />
+        )}
       {Array.from(unavailable, ([id, problem]) => (
         <div
           key={id}

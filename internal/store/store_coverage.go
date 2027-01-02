@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -32,17 +33,19 @@ func decodeJSONColumn(value any, target any) error {
 
 func scanCoverage(scanner interface{ Scan(...any) error }) (*Coverage, error) {
 	var coverage Coverage
+	var target sql.NullString
 	var roles, fields, dimensions, styles, nativeExtent any
 	err := scanner.Scan(
 		&coverage.ID, &coverage.WorkspaceID, &coverage.ServiceID, &coverage.SourceCoverage, &coverage.PublicID,
 		&coverage.Title, &coverage.Description, &coverage.Enabled, &coverage.Public,
 		&roles, &fields, &dimensions, &coverage.DefaultStyle, &styles, &coverage.Resampling, &coverage.WCS20CoverageSubtype, &nativeExtent,
 		&coverage.TileCacheQuotaBytes, &coverage.TileCacheGeneration,
-		&coverage.CreatedAt, &coverage.UpdatedAt,
+		&coverage.CreatedAt, &coverage.UpdatedAt, &target,
 	)
 	if err != nil {
 		return nil, err
 	}
+	coverage.TargetCRS = target.String
 	decodeJSONColumn(roles, &coverage.AllowedRoles)
 	decodeJSONColumn(fields, &coverage.RangeFields)
 	decodeJSONColumn(dimensions, &coverage.Dimensions)
@@ -53,7 +56,7 @@ func scanCoverage(scanner interface{ Scan(...any) error }) (*Coverage, error) {
 
 const coverageColumns = `id, workspace_id, service_id, source_coverage, public_id, title, description,
  enabled, public, allowed_roles, range_fields, dimensions, default_style, styles, resampling, wcs20_coverage_subtype, native_extent,
- tile_cache_quota_bytes, tile_cache_generation, created_at, updated_at`
+ tile_cache_quota_bytes, tile_cache_generation, created_at, updated_at, target_crs`
 
 func (s *DuckDBStore) CreateCoverage(ctx context.Context, input CreateCoverageInput) (*Coverage, error) {
 	s.roleMu.RLock()
@@ -73,14 +76,14 @@ func (s *DuckDBStore) CreateCoverage(ctx context.Context, input CreateCoverageIn
 	if input.WorkspaceID != "" && workspaceID != input.WorkspaceID {
 		return nil, ErrNotFound
 	}
-	_, err := s.execPublicationMutation(ctx, &publicationName{"coverage", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
+	_, err := s.execCheckedPublicationMutation(ctx, input.ExpectedRevision, &publicationName{"coverage", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
 		INSERT INTO coverages (`+coverageColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULLIF(?, ''))
 	`, id, workspaceID, input.ServiceID, input.SourceCoverage, input.PublicID, input.Title,
 		input.Description, input.Enabled, input.Public,
 		marshalJSON(input.AllowedRoles, "[]"), marshalJSON(input.RangeFields, "[]"),
 		marshalJSON(input.Dimensions, "[]"), input.DefaultStyle, marshalJSON(input.Styles, "[]"), effectiveResampling(input.Resampling),
-		effectiveWCS20CoverageSubtype(input.WCS20CoverageSubtype), nullableJSON(input.NativeExtent), input.TileCacheQuotaBytes, now, now)
+		effectiveWCS20CoverageSubtype(input.WCS20CoverageSubtype), nullableJSON(input.NativeExtent), input.TileCacheQuotaBytes, now, now, input.TargetCRS)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") || strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
 			return nil, ErrDuplicateKey
@@ -88,7 +91,7 @@ func (s *DuckDBStore) CreateCoverage(ctx context.Context, input CreateCoverageIn
 		return nil, fmt.Errorf("create coverage: %w", err)
 	}
 	return &Coverage{
-		ID: id, WorkspaceID: workspaceID, ServiceID: input.ServiceID, SourceCoverage: input.SourceCoverage,
+		TargetCRS: input.TargetCRS, ID: id, WorkspaceID: workspaceID, ServiceID: input.ServiceID, SourceCoverage: input.SourceCoverage,
 		PublicID: input.PublicID, Title: input.Title, Description: input.Description,
 		Enabled: input.Enabled, Public: input.Public, AllowedRoles: input.AllowedRoles,
 		RangeFields: input.RangeFields, Dimensions: input.Dimensions, CreatedAt: now, UpdatedAt: now,
@@ -153,6 +156,9 @@ func (s *DuckDBStore) UpdateCoverage(ctx context.Context, id string, input Updat
 	if input.Title != nil {
 		coverage.Title = *input.Title
 	}
+	if input.TargetCRS != nil {
+		coverage.TargetCRS = *input.TargetCRS
+	}
 	if input.PublicID != nil {
 		coverage.PublicID = *input.PublicID
 	}
@@ -195,17 +201,20 @@ func (s *DuckDBStore) UpdateCoverage(ctx context.Context, id string, input Updat
 	if input.TileCacheQuotaBytes != nil {
 		coverage.TileCacheQuotaBytes = *input.TileCacheQuotaBytes
 	}
-	coverage.TileCacheGeneration++
+	// Changing only a presentation default leaves explicit-grid tile bytes unchanged.
+	if input.TargetCRS == nil || !reflect.DeepEqual(input, UpdateCoverageInput{ExpectedRevision: input.ExpectedRevision, TargetCRS: input.TargetCRS}) {
+		coverage.TileCacheGeneration++
+	}
 	coverage.UpdatedAt = time.Now().UTC()
-	_, err = s.execPublicationMutation(ctx, &publicationName{"coverage", id, coverage.PublicID}, "SELECT id FROM workspaces WHERE id = ?", coverage.WorkspaceID, `
+	_, err = s.execCheckedPublicationMutation(ctx, input.ExpectedRevision, &publicationName{"coverage", id, coverage.PublicID}, "SELECT id FROM workspaces WHERE id = ?", coverage.WorkspaceID, `
 		UPDATE coverages SET public_id=?, title=?, description=?, enabled=?, public=?, allowed_roles=?,
 		 range_fields=?, dimensions=?, default_style=?, styles=?, resampling=?, wcs20_coverage_subtype=?, native_extent=?, tile_cache_quota_bytes=?,
-		 tile_cache_generation=?, updated_at=? WHERE id=?
+		 tile_cache_generation=?, updated_at=?,target_crs=NULLIF(COALESCE(?,target_crs),'') WHERE id=?
 	`, coverage.PublicID, coverage.Title, coverage.Description, coverage.Enabled, coverage.Public,
 		marshalJSON(coverage.AllowedRoles, "[]"), marshalJSON(coverage.RangeFields, "[]"),
 		marshalJSON(coverage.Dimensions, "[]"), coverage.DefaultStyle, marshalJSON(coverage.Styles, "[]"), coverage.Resampling,
 		coverage.WCS20CoverageSubtype, nullableJSON(coverage.NativeExtent), coverage.TileCacheQuotaBytes, coverage.TileCacheGeneration,
-		coverage.UpdatedAt, coverage.ID)
+		coverage.UpdatedAt, input.TargetCRS, coverage.ID)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") || strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
 			return nil, ErrDuplicateKey
@@ -265,7 +274,7 @@ func (s *DuckDBStore) UpdateWCSSettings(ctx context.Context, workspaceID string,
 		return fmt.Errorf("marshal WCS settings: %w", err)
 	}
 	result, err := s.db.ExecContext(ctx,
-		"UPDATE workspaces SET wcs_settings = ?, updated_at = ? WHERE id = ?",
+		"UPDATE workspaces SET capabilities_revision = capabilities_revision + 1, wcs_settings = ?, updated_at = ? WHERE id = ?",
 		value, time.Now().UTC(), workspaceID)
 	if err != nil {
 		return fmt.Errorf("update WCS settings: %w", err)

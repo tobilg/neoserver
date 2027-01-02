@@ -83,7 +83,7 @@ func snapshotWorkspace(ws *Workspace) *Workspace {
 	if ws == nil {
 		return nil
 	}
-	out := &Workspace{ID: ws.ID, Name: ws.Name, Description: ws.Description, TileRevision: ws.TileRevision, capabilitiesRevision: revisionCell(ws.CapabilitiesRevision()), StyleAssetDigest: ws.StyleAssetDigest,
+	out := &Workspace{projectionSettings: cloneMetadata(ws.projectionSettings), ID: ws.ID, Name: ws.Name, Description: ws.Description, TileRevision: ws.TileRevision, capabilitiesRevision: revisionCell(ws.CapabilitiesRevision()), StyleAssetDigest: ws.StyleAssetDigest,
 		StyleAssets: cloneMetadata(ws.StyleAssets),
 		Settings:    cloneMetadata(ws.Settings), Groups: cloneMetadata(ws.Groups), dataState: ws.dataState,
 		Services: make(map[string]*Service, len(ws.Services)), Styles: make(map[string]*Style, len(ws.Styles))}
@@ -149,18 +149,21 @@ func (r *Registry) leaseLocked(ws *Workspace) (*Workspace, func(), bool) {
 	var once sync.Once
 	return ws, func() {
 		once.Do(func() {
+			// Release the snapshot's leases together, as on acquisition.
+			// Closing native backends must happen outside the registry lock.
+			retired := sources[:0]
+			r.sourcesMu.Lock()
 			for _, source := range sources {
-				r.sourcesMu.Lock()
 				ref := r.sources[source]
 				ref.readers--
-				closeNow := ref.readers == 0 && ref.retired
-				if closeNow {
+				if ref.readers == 0 && ref.retired {
 					delete(r.sources, source)
+					retired = append(retired, source)
 				}
-				r.sourcesMu.Unlock()
-				if closeNow {
-					_ = source.Close()
-				}
+			}
+			r.sourcesMu.Unlock()
+			for _, source := range retired {
+				_ = source.Close()
 			}
 		})
 	}, true
@@ -203,6 +206,12 @@ func (r *Registry) removeServiceLocked(ws *Workspace, id string) {
 	}
 	r.quiescedServices[id] = true
 	if service := ws.Services[id]; service != nil {
+		for _, l := range service.Layers {
+			ws.forgetProjection("layer", l.ID)
+		}
+		for _, cov := range service.Coverages {
+			ws.forgetProjection("coverage", cov.ID)
+		}
 		delete(ws.Services, id)
 		r.retireSource(service.backend())
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tobilg/neoserver/internal/filter"
 	"github.com/tobilg/neoserver/internal/sqlutil"
 )
 
@@ -60,24 +61,62 @@ func LimitOffsetClause(args *[]any, argPos, limit, offset int) string {
 	return fmt.Sprintf("LIMIT $%d OFFSET $%d", argPos, argPos+1)
 }
 
-// DuckDBBBoxPredicate intersects geomExpr with each part of bbox (two parts
-// when it crosses the antimeridian), binding the coordinates from argPos. A
-// bbox SRID of zero means EPSG:4326. The envelope is transformed into
-// sourceSRID unless that is zero (unknown) or already the bbox CRS.
-func DuckDBBBoxPredicate(geomExpr string, sourceSRID, bboxSRID, argPos int, bbox *BBox) (string, []any, int) {
+// DuckDBBBoxPredicate binds all envelope coordinates. A zero BBoxSRID
+// retains the existing CRS84 convention.
+func DuckDBBBoxPredicate(geomExpr string, sourceSRID, bboxSRID, argPos int, bbox *BBox) (string, []any, int, error) {
+	return BBoxPredicate(SQLDuckDB, geomExpr, sourceSRID, bboxSRID, argPos, bbox)
+}
+
+// BBoxPredicate keeps the indexed native geometry on the left of
+// ST_Intersects. Its index envelope and exact refinement both use the same
+// transformed polygon. Transforming the stored vertices instead would lose
+// intersections along the interior of a curved projected segment.
+func BBoxPredicate(dialect SQLDialect, geom string, source, bboxSRID, pos int, bbox *BBox) (string, []any, int, error) {
 	if bboxSRID == 0 {
 		bboxSRID = 4326
 	}
-	var clauses []string
 	var args []any
-	for _, part := range bbox.Parts(bboxSRID) {
-		envelope := fmt.Sprintf("ST_MakeEnvelope($%d, $%d, $%d, $%d)", argPos, argPos+1, argPos+2, argPos+3)
-		if sourceSRID != 0 && sourceSRID != bboxSRID {
-			envelope = fmt.Sprintf("ST_Transform(%s, 'EPSG:%d', 'EPSG:%d', always_xy := true)", envelope, bboxSRID, sourceSRID)
+	var clauses []string
+	bind := func(b [4]float64, srid int) string {
+		suffix := ""
+		if dialect == SQLPostGIS {
+			suffix = fmt.Sprintf(",%d", srid)
 		}
-		clauses = append(clauses, fmt.Sprintf("ST_Intersects(%s, %s)", geomExpr, envelope))
-		args = append(args, part.MinX, part.MinY, part.MaxX, part.MaxY)
-		argPos += 4
+		envelope := fmt.Sprintf("ST_MakeEnvelope($%d, $%d, $%d, $%d%s)", pos, pos+1, pos+2, pos+3, suffix)
+		args = append(args, b[0], b[1], b[2], b[3])
+		pos += 4
+		return envelope
 	}
-	return "(" + strings.Join(clauses, " OR ") + ")", args, argPos
+	transform := func(expr string, from, to int) string {
+		if dialect == SQLPostGIS {
+			return fmt.Sprintf("ST_Transform(%s, %d)", expr, to)
+		}
+		return fmt.Sprintf("ST_Transform(%s, 'EPSG:%d', 'EPSG:%d', always_xy := true)", expr, from, to)
+	}
+	for _, part := range bbox.Parts(bboxSRID) {
+		b := [4]float64{part.MinX, part.MinY, part.MaxX, part.MaxY}
+
+		var envelope string
+		switch {
+		case source == 0 || source == bboxSRID:
+			envelope = bind(b, bboxSRID)
+		case source == 3857 && bboxSRID == 4326, source == 4326 && bboxSRID == 3857:
+			envelope = transform(bind(b, bboxSRID), bboxSRID, source)
+		default:
+			literal := fmt.Sprintf("POLYGON((%[1]g %[2]g,%[3]g %[2]g,%[3]g %[4]g,%[1]g %[4]g,%[1]g %[2]g))", b[0], b[1], b[2], b[3])
+			dense, err := filter.DensifyWKT(literal, bboxSRID, source)
+			if err != nil {
+				return "", nil, pos, err
+			}
+			expr := fmt.Sprintf("ST_GeomFromText(CAST($%d AS VARCHAR))", pos)
+			if dialect == SQLPostGIS {
+				expr = fmt.Sprintf("ST_GeomFromText($%d,%d)", pos, bboxSRID)
+			}
+			args = append(args, dense)
+			pos++
+			envelope = transform(expr, bboxSRID, source)
+		}
+		clauses = append(clauses, fmt.Sprintf("ST_Intersects(%s, %s)", geom, envelope))
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")", args, pos, nil
 }

@@ -76,6 +76,7 @@ Listing, creating, or deleting workspaces, global cache operations, role managem
 | Claim mappings | /workspaces/{workspace}/claim-mappings and /claim-mappings |
 | Roles | /roles |
 | Settings | /workspaces/{workspace}/settings/{wms,wfs,wcs,wmts,ogcapi,ogc-tiles,stac} |
+| [Projection settings and validation](projections.md#configure-through-the-management-api) | /workspaces/{workspace}/projections and /workspaces/{workspace}/settings/projections |
 | Workspace cache | /workspaces/{workspace}/cache/clear |
 | Persistent tile cache | /workspaces/{workspace}/tile-cache/stats and /tile-cache/jobs |
 | Global cache | /cache/stats and /cache/clear |
@@ -157,7 +158,9 @@ The existing Casbin policy model now accepts service resources and operation res
 
 Super administrators can query the durable audit view at `GET /audit?workspace=&principal=&since=&limit=` and trigger the configured retention boundary with `POST /audit/retention`. The API never returns request bodies or query strings because they are not stored. A failed audit-database write preserves the original request response and queues the bounded event in the encrypted catalog; the event becomes queryable after retry delivery, while `/ready` exposes the interim degraded state.
 
-`PUT /tile-matrix-sets/{id}` installs a globally reusable OGC TileMatrixSet definition; GET/list and DELETE use the same collection. Built-in `WebMercatorQuad` and `WorldCRS84Quad` are immutable. The current renderer accepts bounded top-left EPSG:3857 or CRS84 grids. Definitions carry revision and digest metadata and become visible to OGC API Tiles and WMTS immediately.
+Use `POST /tile-matrix-sets/validate` to check a [regional grid](projections.md#grid-limits-and-updates) and see the affected workspaces and active jobs. Submit the normalized definition to `PUT /tile-matrix-sets/{id}`. For an in-use replacement, pass `revision`, `impact_token` and `confirm_in_use=true` as query parameters. If the definition or its dependencies changed, the server returns HTTP 409. Validate again before retrying. The grid and its dependent workspace plans take effect together.
+
+`GET /tile-matrix-sets/{id}` returns the definition for both built-in and custom grids. The built-in `WebMercatorQuad` and `WorldCRS84Quad` are immutable. A custom grid must be deselected in every workspace before deletion.
 
 ## Workspace settings
 

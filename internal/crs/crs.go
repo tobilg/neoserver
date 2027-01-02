@@ -4,6 +4,7 @@ package crs
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -11,85 +12,44 @@ import (
 // DefaultSRID is the default SRID (WGS84).
 const DefaultSRID = 4326
 
-// Parse extracts the SRID from a CRS/SRS string.
-// Supports multiple formats:
-//   - Simple: EPSG:4326
-//   - URN: urn:ogc:def:crs:EPSG::4326 or urn:ogc:def:crs:EPSG:0:4326
-//   - HTTP URI: http://www.opengis.net/def/crs/EPSG/0/4326
-//   - CRS:84 (WGS84 lon/lat order) or OGC:CRS84
-//
-// Returns an error if the CRS format is not recognized or invalid.
-func Parse(crs string) (int, error) {
-	crs = strings.TrimSpace(crs)
-	if crs == "" {
-		return 0, fmt.Errorf("empty CRS string")
-	}
+const CRS84URI = "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
 
-	// Handle EPSG:XXXX format
-	if strings.HasPrefix(strings.ToUpper(crs), "EPSG:") {
-		sridStr := strings.TrimPrefix(strings.ToUpper(crs), "EPSG:")
-		srid, err := strconv.Atoi(sridStr)
-		if err != nil {
-			return 0, fmt.Errorf("invalid EPSG code %s: %w", crs, err)
-		}
-		return srid, nil
-	}
+// Retain historic EPSG registry versions accepted by WMS clients. The
+// authority and code always refer to the installed, local EPSG catalog.
+var epsgURN = regexp.MustCompile(`^URN:(?:X-)?OGC:DEF:CRS:EPSG:(?:[0-9]+(?:[.][0-9]+)*)?:([1-9][0-9]{0,8})$`)
 
-	// Handle CRS:84 (WGS84 with lon/lat order)
-	if strings.EqualFold(crs, "CRS:84") || strings.EqualFold(crs, "OGC:CRS84") {
-		return DefaultSRID, nil
-	}
+// Parse checks identifier syntax. For publication use Resolve, which also
+// validates the definition and distinguishes CRS84 from EPSG:4326.
+func Parse(value string) (int, error) {
+	id, _, err := parseIdentity(value)
+	return id, err
+}
 
-	// Handle URN format: urn:ogc:def:crs:EPSG::4326 or urn:ogc:def:crs:EPSG:0:4326
-	if strings.HasPrefix(strings.ToLower(crs), "urn:") {
-		parts := strings.Split(crs, ":")
-		// Find EPSG in parts and get the number after it
-		for i, p := range parts {
-			if strings.EqualFold(p, "EPSG") {
-				for j := i + 1; j < len(parts); j++ {
-					if parts[j] != "" && parts[j] != "0" {
-						srid, err := strconv.Atoi(parts[j])
-						if err == nil {
-							return srid, nil
-						}
-					}
+func parseIdentity(value string) (int, bool, error) {
+	if len(value) > 256 {
+		return 0, false, fmt.Errorf("CRS identifier too long")
+	}
+	v := strings.ToUpper(strings.TrimSpace(value))
+	switch v {
+	case "CRS:84", "CRS84", "OGC:CRS84", "URN:OGC:DEF:CRS:OGC:1.3:CRS84", "URN:OGC:DEF:CRS:OGC::CRS84",
+		"HTTP://WWW.OPENGIS.NET/DEF/CRS/OGC/1.3/CRS84", "HTTPS://WWW.OPENGIS.NET/DEF/CRS/OGC/1.3/CRS84":
+		return DefaultSRID, true, nil
+	}
+	for _, prefix := range []string{"EPSG:", "HTTP://WWW.OPENGIS.NET/DEF/CRS/EPSG/0/", "HTTPS://WWW.OPENGIS.NET/DEF/CRS/EPSG/0/"} {
+		if code, ok := strings.CutPrefix(v, prefix); ok {
+			if len(code) > 0 && len(code) <= 9 && code[0] >= '1' && code[0] <= '9' {
+				if id, err := strconv.Atoi(code); err == nil {
+					return id, false, nil
 				}
 			}
-		}
-		return 0, fmt.Errorf("invalid URN CRS: %s", crs)
-	}
-
-	// Handle HTTP URI format: http://www.opengis.net/def/crs/EPSG/0/4326
-	if strings.Contains(crs, "opengis.net") {
-		parts := strings.Split(crs, "/")
-		if len(parts) > 0 {
-			// Last part should be the SRID
-			srid, err := strconv.Atoi(parts[len(parts)-1])
-			if err == nil {
-				return srid, nil
-			}
-		}
-		return 0, fmt.Errorf("invalid HTTP CRS URI: %s", crs)
-	}
-
-	// Try generic EPSG extraction for other formats containing "EPSG"
-	if strings.Contains(strings.ToUpper(crs), "EPSG") {
-		parts := strings.Split(crs, ":")
-		for i, p := range parts {
-			if strings.EqualFold(p, "EPSG") && i+1 < len(parts) {
-				for j := i + 1; j < len(parts); j++ {
-					if parts[j] != "" && parts[j] != "0" {
-						srid, err := strconv.Atoi(parts[j])
-						if err == nil {
-							return srid, nil
-						}
-					}
-				}
-			}
+			break
 		}
 	}
-
-	return 0, fmt.Errorf("unsupported CRS: %s", crs)
+	if match := epsgURN.FindStringSubmatch(v); match != nil {
+		id, _ := strconv.Atoi(match[1])
+		return id, false, nil
+	}
+	return 0, false, fmt.Errorf("unsupported CRS identifier %q", value)
 }
 
 // MustParse extracts the SRID from a CRS string, returning 0 on failure.
@@ -120,26 +80,13 @@ func ToHTTPURI(srid int) string {
 // IsLatLonOrder returns true if the given CRS uses lat/lon (northing/easting) axis order.
 // EPSG:4326 uses lat/lon order per the OGC standard.
 // CRS:84 uses lon/lat order.
-func IsLatLonOrder(crs string) bool {
-	crs = strings.TrimSpace(crs)
+func IsLatLonOrder(value string) bool {
+	d, err := Resolve(value)
+	return err == nil && d.SwapXY
+}
 
-	// CRS:84 explicitly uses lon/lat order
-	if strings.EqualFold(crs, "CRS:84") || strings.EqualFold(crs, "OGC:CRS84") {
-		return false
-	}
-
-	// EPSG:4326 uses lat/lon order in WMS 1.3.0
-	srid, err := Parse(crs)
-	if err != nil {
-		return false
-	}
-
-	// Geographic CRS codes typically use lat/lon order
-	// Common geographic SRIDs: 4326 (WGS84), 4269 (NAD83), 4267 (NAD27)
-	switch srid {
-	case 4326, 4269, 4267, 4258:
-		return true
-	default:
-		return false
-	}
+// IsCRS84 identifies all recognized longitude-first spellings without a catalog lookup.
+func IsCRS84(value string) bool {
+	_, xy, _ := parseIdentity(value)
+	return xy
 }

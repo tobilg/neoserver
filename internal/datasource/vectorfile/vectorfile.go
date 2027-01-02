@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/airbusgeo/godal"
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
@@ -32,7 +33,7 @@ type Config struct {
 	Layer          string            `json:"layer,omitempty"`           // Layer name (for multi-layer formats)
 	GeometryColumn string            `json:"geometry_column,omitempty"` // Override geometry column name
 	IDColumn       string            `json:"id_column,omitempty"`       // Override ID column name
-	SRID           int               `json:"srid,omitempty"`            // Override SRID (default: 4326)
+	SRID           int               `json:"srid,omitempty"`            // Native CRS override, otherwise detected from the source
 	OpenOptions    map[string]string `json:"open_options,omitempty"`    // GDAL open options
 }
 
@@ -107,9 +108,6 @@ func New(id string, cfg Config) (*DataSource, error) {
 	defaults := DefaultConfig()
 	if cfg.GeometryColumn == "" {
 		cfg.GeometryColumn = defaults.GeometryColumn
-	}
-	if cfg.SRID == 0 {
-		cfg.SRID = defaults.SRID
 	}
 
 	// Detect format from file extension
@@ -272,6 +270,9 @@ func (ds *DataSource) QueryByID(ctx context.Context, layer, featureID string, ou
 		return nil, false, fmt.Errorf("layer %s has no ID column", layer)
 	}
 
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return nil, false, err
+	}
 	query := ds.buildFeatureByIDSQL(info, layer, outputSRID)
 	arg, err := parseFeatureID(info.PGTypes[info.IDColumn], featureID)
 	if err != nil {
@@ -353,6 +354,9 @@ func (ds *DataSource) QueryWKBStream(ctx context.Context, layer string, params d
 
 // buildWKBSQL builds SQL returning: SELECT ST_AsWKB(geom) AS geom, props AS props FROM ...
 func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, layer string, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	geom := sqlutil.QuoteIdent(info.GeometryColumn)
 
@@ -404,14 +408,10 @@ func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, layer string, p da
 
 	// BBox filter
 	if p.BBox != nil {
-		// Use native geometry or WKB conversion based on column type
-		var geomForFilter string
-		if isNative {
-			geomForFilter = fmt.Sprintf("t.%s", geom)
-		} else {
-			geomForFilter = fmt.Sprintf("ST_GeomFromWKB(t.%s)", geom)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(filterGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
 		}
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate(geomForFilter, info.SRID, p.BBoxSRID, argPos, p.BBox)
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -436,11 +436,12 @@ func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, layer string, p da
 		}
 
 		opts := filter.DuckDBOptions{
-			StartParamIndex:   argPos,
-			FilterSRID:        filterSRID,
-			SourceSRID:        info.SRID,
-			AllowedProperties: allowed,
-			GeometryProperty:  info.GeometryColumn,
+			StartParamIndex:    argPos,
+			FilterSRID:         filterSRID,
+			SourceSRID:         info.SRID,
+			AllowedProperties:  allowed,
+			GeometryProperty:   info.GeometryColumn,
+			GeometryExpression: filterGeometry(info),
 		}
 
 		filterSQL, filterArgs, _, err := filter.CompileForDuckDB(p.Filter, opts)
@@ -514,10 +515,7 @@ func (ds *DataSource) GetLayerInfo(ctx context.Context, layer string) (*datasour
 
 	// Detect geometry type and SRID
 	geomType := ds.detectGeometryType(ctx, layer, geomCol)
-	srid := ds.detectSRID(ctx, layer, geomCol)
-	if srid == 0 {
-		srid = ds.cfg.SRID
-	}
+	srid, _ := ds.detectSRID(ctx, layer)
 
 	info = &datasource.LayerInfo{
 		Name:           layer,
@@ -690,33 +688,41 @@ func (ds *DataSource) detectGeometryType(ctx context.Context, layer, geomCol str
 	return geomType
 }
 
-// detectSRID tries to determine the SRID from the data
-func (ds *DataSource) detectSRID(ctx context.Context, layer, geomCol string) int {
-	readExpr := ds.buildReadExpression(layer)
-	quotedGeom := sqlutil.QuoteIdent(geomCol)
-
-	// Try native geometry first
-	query := fmt.Sprintf(
-		`SELECT ST_SRID(%s) FROM %s WHERE %s IS NOT NULL LIMIT 1`,
-		quotedGeom, readExpr, quotedGeom,
-	)
-
-	var srid int
-	if err := ds.db.QueryRowContext(ctx, query).Scan(&srid); err == nil {
-		return srid
+// Read driver metadata for the selected layer. Only use the same local
+// drivers allowed for feature reads, never a GDAL open of a remote URL.
+func (ds *DataSource) detectSRID(ctx context.Context, layer string) (int, string) {
+	if ds.cfg.SRID > 0 {
+		return ds.cfg.SRID, "override"
 	}
-
-	// Fall back to WKB conversion
-	query = fmt.Sprintf(
-		`SELECT ST_SRID(ST_GeomFromWKB(%s)) FROM %s WHERE %s IS NOT NULL LIMIT 1`,
-		quotedGeom, readExpr, quotedGeom,
-	)
-
-	if err := ds.db.QueryRowContext(ctx, query).Scan(&srid); err != nil {
-		return 0
+	if ctx.Err() != nil {
+		return 0, "unknown"
 	}
-
-	return srid
+	if !pathpolicy.IsRemote(ds.cfg.Path) {
+		if ds.format == "geojson" {
+			return localGeoJSONSRID(ctx, ds.cfg.Path)
+		}
+		dataset, err := godal.Open(ds.cfg.Path, godal.VectorOnly(), godal.Drivers("GPKG", "ESRI Shapefile", "FlatGeobuf"))
+		if err == nil {
+			defer dataset.Close()
+			layers := dataset.Layers()
+			for _, l := range layers {
+				if l.Name() != layer && len(layers) != 1 {
+					continue
+				}
+				ref := l.SpatialRef()
+				if ref.AuthorityName("") == "EPSG" {
+					id, _ := strconv.Atoi(ref.AuthorityCode(""))
+					if id > 0 {
+						return id, "metadata"
+					}
+				}
+			}
+		}
+	}
+	if ds.format == "geojson" {
+		return 4326, "format_default"
+	}
+	return 0, "unknown"
 }
 
 // buildProperties creates the properties list from columns
@@ -753,6 +759,9 @@ func isNativeGeometry(colType string) bool {
 }
 
 func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, layer string, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	p.SortBy = datasource.StableSort(p.SortBy, info.IDColumn)
 	geom := sqlutil.QuoteIdent(info.GeometryColumn)
@@ -806,14 +815,10 @@ func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, layer string, p d
 
 	// BBox filter
 	if p.BBox != nil {
-		// Use native geometry or WKB conversion based on column type
-		var geomForFilter string
-		if isNative {
-			geomForFilter = fmt.Sprintf("t.%s", geom)
-		} else {
-			geomForFilter = fmt.Sprintf("ST_GeomFromWKB(t.%s)", geom)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(filterGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
 		}
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate(geomForFilter, info.SRID, p.BBoxSRID, argPos, p.BBox)
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -838,11 +843,12 @@ func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, layer string, p d
 		}
 
 		opts := filter.DuckDBOptions{
-			StartParamIndex:   argPos,
-			FilterSRID:        filterSRID,
-			SourceSRID:        info.SRID,
-			AllowedProperties: allowed,
-			GeometryProperty:  info.GeometryColumn,
+			StartParamIndex:    argPos,
+			FilterSRID:         filterSRID,
+			SourceSRID:         info.SRID,
+			AllowedProperties:  allowed,
+			GeometryProperty:   info.GeometryColumn,
+			GeometryExpression: filterGeometry(info),
 		}
 
 		filterSQL, filterArgs, nextIdx, err := filter.CompileForDuckDB(p.Filter, opts)
@@ -915,27 +921,20 @@ func (ds *DataSource) buildFeatureByIDSQL(info *datasource.LayerInfo, layer stri
 }
 
 func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, layer string, p datasource.QueryParams) (string, []any, error) {
+	if err := p.ValidateCountCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
-	geom := sqlutil.QuoteIdent(info.GeometryColumn)
-
-	// Check if geometry is native GEOMETRY type or needs WKB conversion
-	geomColType := info.PGTypes[info.GeometryColumn]
-	isNative := isNativeGeometry(geomColType)
-
 	var whereParts []string
 	var args []any
 	argPos := 1
 
 	// BBox filter
 	if p.BBox != nil {
-		// Use native geometry or WKB conversion based on column type
-		var geomForFilter string
-		if isNative {
-			geomForFilter = fmt.Sprintf("t.%s", geom)
-		} else {
-			geomForFilter = fmt.Sprintf("ST_GeomFromWKB(t.%s)", geom)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(filterGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
 		}
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate(geomForFilter, info.SRID, p.BBoxSRID, argPos, p.BBox)
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -960,11 +959,12 @@ func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, layer string, p 
 		}
 
 		opts := filter.DuckDBOptions{
-			StartParamIndex:   argPos,
-			FilterSRID:        filterSRID,
-			SourceSRID:        info.SRID,
-			AllowedProperties: allowed,
-			GeometryProperty:  info.GeometryColumn,
+			StartParamIndex:    argPos,
+			FilterSRID:         filterSRID,
+			SourceSRID:         info.SRID,
+			AllowedProperties:  allowed,
+			GeometryProperty:   info.GeometryColumn,
+			GeometryExpression: filterGeometry(info),
 		}
 
 		filterSQL, filterArgs, _, err := filter.CompileForDuckDB(p.Filter, opts)

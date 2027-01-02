@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/filter"
 	"github.com/tobilg/neoserver/internal/sqlutil"
@@ -233,29 +234,14 @@ func (h *Helper) DiscoverSQLViewColumns(ctx context.Context, sql string) (*datas
 
 // detectSQLViewSRID tries to detect the SRID of a geometry column from a SQL view.
 func (h *Helper) detectSQLViewSRID(ctx context.Context, sql, geomCol string) (int, error) {
-	// Try native geometry first
-	checkSQL := fmt.Sprintf(`SELECT ST_SRID(%s) FROM %s AS _sqlview_check WHERE %s IS NOT NULL LIMIT 1`,
-		sqlutil.QuoteIdent(geomCol), subquery(sql), sqlutil.QuoteIdent(geomCol))
-
-	var srid int
-	if err := h.DB.QueryRowContext(ctx, checkSQL).Scan(&srid); err == nil && srid != 0 {
-		return srid, nil
+	// ST_CRS inspects the bound geometry type, even for an empty view.
+	// Untyped geometry and WKB need a declared SRID at publication.
+	checkSQL := fmt.Sprintf("SELECT ST_CRS((SELECT %s FROM %s AS _sqlview_check LIMIT 1))", sqlutil.QuoteIdent(geomCol), subquery(sql))
+	var value *string
+	if err := h.DB.QueryRowContext(ctx, checkSQL).Scan(&value); err != nil || value == nil {
+		return 0, ctx.Err()
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-
-	// Fall back to WKB conversion
-	checkSQL = fmt.Sprintf(`SELECT ST_SRID(ST_GeomFromWKB(%s)) FROM %s AS _sqlview_check WHERE %s IS NOT NULL LIMIT 1`,
-		sqlutil.QuoteIdent(geomCol), subquery(sql), sqlutil.QuoteIdent(geomCol))
-
-	if err := h.DB.QueryRowContext(ctx, checkSQL).Scan(&srid); err != nil || srid == 0 {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		return 4326, nil // Unknown CRS, not a cancelled metadata request.
-	}
-	return srid, nil
+	return crs.MustParse(*value), nil
 }
 
 // QuerySQLView executes a feature query against a SQL View and returns GeoJSON features.
@@ -413,7 +399,10 @@ func (h *Helper) BuildSQLViewListSQL(config *datasource.SQLViewConfig, p datasou
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -522,7 +511,10 @@ func (h *Helper) BuildSQLViewWKBSQL(config *datasource.SQLViewConfig, p datasour
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -605,7 +597,10 @@ func (h *Helper) BuildSQLViewCountSQL(config *datasource.SQLViewConfig, p dataso
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("v."+geom, sourceSRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg

@@ -115,7 +115,7 @@ func writeGMLFeatureCollection(w http.ResponseWriter, layerInfo *datasource.Laye
 
 	// Write each feature
 	for _, featureJSON := range features {
-		writeGMLFeature(w, layerInfo, featureJSON, effectiveNS, effectivePrefix, srid, featureElementName, propertyNames)
+		writeGMLFeature(w, layerInfo, featureJSON, effectiveNS, effectivePrefix, srid, featureElementName, propertyNames, requests...)
 	}
 
 	// Close collection
@@ -123,7 +123,7 @@ func writeGMLFeatureCollection(w http.ResponseWriter, layerInfo *datasource.Laye
 }
 
 func writeGMLFeature(w http.ResponseWriter, layerInfo *datasource.LayerInfo, featureJSON []byte,
-	namespace, nsPrefix string, srid int, elementName string, propertyNames map[string]string) {
+	namespace, nsPrefix string, srid int, elementName string, propertyNames map[string]string, requests ...*GetFeatureRequest) {
 
 	// Parse GeoJSON feature
 	feature, err := decodeFeatureJSON(featureJSON)
@@ -178,7 +178,7 @@ func writeGMLFeature(w http.ResponseWriter, layerInfo *datasource.LayerInfo, fea
 	if geometry != nil && layerInfo.GeometryColumn != "" {
 		geometryName := propertyNames[layerInfo.GeometryColumn]
 		fmt.Fprintf(w, "      <%s:%s>\n", nsPrefix, geometryName)
-		writeGMLGeometry(w, geometry, srid)
+		writeGMLGeometryForRequest(w, geometry, srid, requests...)
 		fmt.Fprintf(w, "      </%s:%s>\n", nsPrefix, geometryName)
 	}
 
@@ -187,6 +187,10 @@ func writeGMLFeature(w http.ResponseWriter, layerInfo *datasource.LayerInfo, fea
 }
 
 func writeGMLGeometry(w http.ResponseWriter, geometry map[string]interface{}, srid int) {
+	writeGMLGeometryForRequest(w, geometry, srid)
+}
+
+func writeGMLGeometryForRequest(w http.ResponseWriter, geometry map[string]interface{}, srid int, requests ...*GetFeatureRequest) {
 	geomType, ok := geometry["type"].(string)
 	if !ok || geomType == "" {
 		return // Invalid geometry, skip
@@ -197,7 +201,11 @@ func writeGMLGeometry(w http.ResponseWriter, geometry map[string]interface{}, sr
 	}
 
 	srsName := SRSNameFromSRID(srid)
-	coords = authorityCoordinates(coords, srid)
+	if isCRS84(requests) {
+		srsName = crs84URN
+	} else {
+		coords = authorityCoordinates(coords, srid)
+	}
 
 	switch strings.ToUpper(geomType) {
 	case "POINT":
@@ -221,7 +229,7 @@ func writeGMLPoint(w http.ResponseWriter, coords interface{}, srsName string) {
 		return // Invalid point coordinates
 	}
 	fmt.Fprintf(w, "        <gml:Point srsName=\"%s\">\n", srsName)
-	fmt.Fprintf(w, "          <gml:pos>%v %v</gml:pos>\n", point[0], point[1])
+	fmt.Fprintf(w, "          <gml:pos%s>%s</gml:pos>\n", positionDimension(point), position(point))
 	fmt.Fprintf(w, "        </gml:Point>\n")
 }
 
@@ -231,7 +239,7 @@ func writeGMLLineString(w http.ResponseWriter, coords interface{}, srsName strin
 		return // Invalid line coordinates
 	}
 	fmt.Fprintf(w, "        <gml:LineString srsName=\"%s\">\n", srsName)
-	fmt.Fprintf(w, "          <gml:posList>%s</gml:posList>\n", coordsToPosList(line))
+	fmt.Fprintf(w, "          <gml:posList%s>%s</gml:posList>\n", positionDimension(line), coordsToPosList(line))
 	fmt.Fprintf(w, "        </gml:LineString>\n")
 }
 
@@ -250,13 +258,13 @@ func writeGMLPolygon(w http.ResponseWriter, coords interface{}, srsName string) 
 		if i == 0 {
 			fmt.Fprintf(w, "          <gml:exterior>\n")
 			fmt.Fprintf(w, "            <gml:LinearRing>\n")
-			fmt.Fprintf(w, "              <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+			fmt.Fprintf(w, "              <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 			fmt.Fprintf(w, "            </gml:LinearRing>\n")
 			fmt.Fprintf(w, "          </gml:exterior>\n")
 		} else {
 			fmt.Fprintf(w, "          <gml:interior>\n")
 			fmt.Fprintf(w, "            <gml:LinearRing>\n")
-			fmt.Fprintf(w, "              <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+			fmt.Fprintf(w, "              <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 			fmt.Fprintf(w, "            </gml:LinearRing>\n")
 			fmt.Fprintf(w, "          </gml:interior>\n")
 		}
@@ -352,6 +360,25 @@ func authorityCoordinates(value interface{}, srid int) interface{} {
 	return reorder(value)
 }
 
+func position(point []interface{}) string {
+	if len(point) >= 3 {
+		return fmt.Sprintf("%v %v %v", point[0], point[1], point[2])
+	}
+	return fmt.Sprintf("%v %v", point[0], point[1])
+}
+
+func positionDimension(coords []interface{}) string {
+	if len(coords) > 0 {
+		if point, ok := coords[0].([]interface{}); ok {
+			coords = point
+		}
+	}
+	if len(coords) >= 3 {
+		return ` srsDimension="3"`
+	}
+	return ""
+}
+
 func coordsToPosList(coords []interface{}) string {
 	var parts []string
 	for _, coord := range coords {
@@ -359,7 +386,7 @@ func coordsToPosList(coords []interface{}) string {
 		if !ok || len(point) < 2 {
 			continue // Skip invalid coordinate
 		}
-		parts = append(parts, fmt.Sprintf("%v %v", point[0], point[1]))
+		parts = append(parts, position(point))
 	}
 	return strings.Join(parts, " ")
 }
@@ -743,7 +770,7 @@ func WriteGMLSingleFeature(w http.ResponseWriter, layerInfo *datasource.LayerInf
 	if geometry != nil && layerInfo.GeometryColumn != "" {
 		geometryName := propertyNames[layerInfo.GeometryColumn]
 		fmt.Fprintf(w, "  <%s:%s>\n", effectivePrefix, geometryName)
-		writeGMLGeometryNoIndent(w, geometry, srid)
+		writeGMLGeometryNoIndentForRequest(w, geometry, srid, requests...)
 		fmt.Fprintf(w, "  </%s:%s>\n", effectivePrefix, geometryName)
 	}
 
@@ -753,6 +780,10 @@ func WriteGMLSingleFeature(w http.ResponseWriter, layerInfo *datasource.LayerInf
 
 // writeGMLGeometryNoIndent writes GML geometry without extra indentation for single feature responses.
 func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interface{}, srid int) {
+	writeGMLGeometryNoIndentForRequest(w, geometry, srid)
+}
+
+func writeGMLGeometryNoIndentForRequest(w http.ResponseWriter, geometry map[string]interface{}, srid int, requests ...*GetFeatureRequest) {
 	geomType, ok := geometry["type"].(string)
 	if !ok || geomType == "" {
 		return // Invalid geometry
@@ -762,7 +793,11 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 		return // No coordinates
 	}
 	srsName := SRSNameFromSRID(srid)
-	coords = authorityCoordinates(coords, srid)
+	if isCRS84(requests) {
+		srsName = crs84URN
+	} else {
+		coords = authorityCoordinates(coords, srid)
+	}
 
 	switch strings.ToUpper(geomType) {
 	case "POINT":
@@ -771,7 +806,7 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 			return
 		}
 		fmt.Fprintf(w, "    <gml:Point srsName=\"%s\">\n", srsName)
-		fmt.Fprintf(w, "      <gml:pos>%v %v</gml:pos>\n", point[0], point[1])
+		fmt.Fprintf(w, "      <gml:pos%s>%s</gml:pos>\n", positionDimension(point), position(point))
 		fmt.Fprintf(w, "    </gml:Point>\n")
 	case "LINESTRING":
 		line, ok := coords.([]interface{})
@@ -779,7 +814,7 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 			return
 		}
 		fmt.Fprintf(w, "    <gml:LineString srsName=\"%s\">\n", srsName)
-		fmt.Fprintf(w, "      <gml:posList>%s</gml:posList>\n", coordsToPosList(line))
+		fmt.Fprintf(w, "      <gml:posList%s>%s</gml:posList>\n", positionDimension(line), coordsToPosList(line))
 		fmt.Fprintf(w, "    </gml:LineString>\n")
 	case "POLYGON":
 		rings, ok := coords.([]interface{})
@@ -795,13 +830,13 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 			if i == 0 {
 				fmt.Fprintf(w, "      <gml:exterior>\n")
 				fmt.Fprintf(w, "        <gml:LinearRing>\n")
-				fmt.Fprintf(w, "          <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+				fmt.Fprintf(w, "          <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 				fmt.Fprintf(w, "        </gml:LinearRing>\n")
 				fmt.Fprintf(w, "      </gml:exterior>\n")
 			} else {
 				fmt.Fprintf(w, "      <gml:interior>\n")
 				fmt.Fprintf(w, "        <gml:LinearRing>\n")
-				fmt.Fprintf(w, "          <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+				fmt.Fprintf(w, "          <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 				fmt.Fprintf(w, "        </gml:LinearRing>\n")
 				fmt.Fprintf(w, "      </gml:interior>\n")
 			}
@@ -820,7 +855,7 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 			}
 			fmt.Fprintf(w, "      <gml:pointMember>\n")
 			fmt.Fprintf(w, "        <gml:Point>\n")
-			fmt.Fprintf(w, "          <gml:pos>%v %v</gml:pos>\n", pt[0], pt[1])
+			fmt.Fprintf(w, "          <gml:pos%s>%s</gml:pos>\n", positionDimension(pt), position(pt))
 			fmt.Fprintf(w, "        </gml:Point>\n")
 			fmt.Fprintf(w, "      </gml:pointMember>\n")
 		}
@@ -838,7 +873,7 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 			}
 			fmt.Fprintf(w, "      <gml:curveMember>\n")
 			fmt.Fprintf(w, "        <gml:LineString>\n")
-			fmt.Fprintf(w, "          <gml:posList>%s</gml:posList>\n", coordsToPosList(lineCoords))
+			fmt.Fprintf(w, "          <gml:posList%s>%s</gml:posList>\n", positionDimension(lineCoords), coordsToPosList(lineCoords))
 			fmt.Fprintf(w, "        </gml:LineString>\n")
 			fmt.Fprintf(w, "      </gml:curveMember>\n")
 		}
@@ -864,13 +899,13 @@ func writeGMLGeometryNoIndent(w http.ResponseWriter, geometry map[string]interfa
 				if i == 0 {
 					fmt.Fprintf(w, "          <gml:exterior>\n")
 					fmt.Fprintf(w, "            <gml:LinearRing>\n")
-					fmt.Fprintf(w, "              <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+					fmt.Fprintf(w, "              <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 					fmt.Fprintf(w, "            </gml:LinearRing>\n")
 					fmt.Fprintf(w, "          </gml:exterior>\n")
 				} else {
 					fmt.Fprintf(w, "          <gml:interior>\n")
 					fmt.Fprintf(w, "            <gml:LinearRing>\n")
-					fmt.Fprintf(w, "              <gml:posList>%s</gml:posList>\n", coordsToPosList(ringCoords))
+					fmt.Fprintf(w, "              <gml:posList%s>%s</gml:posList>\n", positionDimension(ringCoords), coordsToPosList(ringCoords))
 					fmt.Fprintf(w, "            </gml:LinearRing>\n")
 					fmt.Fprintf(w, "          </gml:interior>\n")
 				}
@@ -916,7 +951,7 @@ func writeValueCollectionMembers(w http.ResponseWriter, numberMatched string, nu
 	fmt.Fprintln(w, "</wfs:ValueCollection>")
 }
 
-func writeGeometryValueCollection(w http.ResponseWriter, geometries []map[string]interface{}, numberMatched string, srid int) {
+func writeGeometryValueCollection(w http.ResponseWriter, geometries []map[string]interface{}, numberMatched string, srid int, requests ...*GetFeatureRequest) {
 	writeValueCollectionMembers(w, numberMatched, len(geometries), func() {
 		for _, geometry := range geometries {
 			if geometry == nil {
@@ -924,7 +959,7 @@ func writeGeometryValueCollection(w http.ResponseWriter, geometries []map[string
 				continue
 			}
 			fmt.Fprintln(w, "  <wfs:member>")
-			writeGMLGeometry(w, geometry, srid)
+			writeGMLGeometryForRequest(w, geometry, srid, requests...)
 			fmt.Fprintln(w, "  </wfs:member>")
 		}
 	})
