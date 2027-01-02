@@ -31,6 +31,12 @@
       "run_id": "53191273500",
       "run_number": 12,
       "run_attempt": 1
+    },
+    "v0.6.0": {
+      "commit": "76318da5def222f27cd32c47a63761d064a2a42d",
+      "run_id": "53325092017",
+      "run_number": 13,
+      "run_attempt": 1
     }
   },
   "latest": {
