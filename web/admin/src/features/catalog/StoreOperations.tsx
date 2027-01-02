@@ -1,3 +1,5 @@
+import { invalidateProjections } from "@/features/projections/invalidate";
+import { ProjectionPicker } from "@/features/projections/ProjectionPicker";
 import {
   useEffect,
   useImperativeHandle,
@@ -110,6 +112,7 @@ export function SQLViewDialog({
   useImperativeHandle(ref, () => ({ open: () => setOpen(true) }), []);
   const [sql, setSQL] = useState("SELECT id, geom FROM source_table");
   const [publicID, setPublicID] = useState("");
+  const [target, setTarget] = useState("");
   const [idColumn, setIDColumn] = useState("");
   const validationController = useRef<AbortController | null>(null);
   const [validationCancelled, setValidationCancelled] = useState(false);
@@ -158,6 +161,7 @@ export function SQLViewDialog({
         enabled: true,
         public: false,
         crs_default: metadata.srid,
+        target_crs: target || undefined,
         sql_view: {
           sql,
           geometry_column: metadata.geometry_column,
@@ -173,8 +177,10 @@ export function SQLViewDialog({
       setSQL("SELECT id, geom FROM source_table");
       setPublicID("");
       setIDColumn("");
+      setTarget("");
       validate.reset();
       toast.success("SQL view published. It is now available in Layers.");
+      if (target) return void (await invalidateProjections(client, workspace));
       await Promise.all([
         client.invalidateQueries({
           queryKey: getListLayersQueryKey(workspace, service),
@@ -208,6 +214,7 @@ export function SQLViewDialog({
       setSQL("SELECT id, geom FROM source_table");
       setPublicID("");
       setIDColumn("");
+      setTarget("");
       validate.reset();
       publish.reset();
       onDirty?.(false);
@@ -239,6 +246,7 @@ export function SQLViewDialog({
                 onDirty?.(true);
                 setSQL(value);
                 setIDColumn("");
+                setTarget("");
                 validate.reset();
               }}
             />
@@ -285,6 +293,16 @@ export function SQLViewDialog({
                 {validate.data.discovered.srid}
               </p>
               <div className="space-y-2 border-t p-3">
+                <ProjectionPicker
+                  workspace={workspace}
+                  source={validate.data.discovered.srid}
+                  value={target}
+                  disabled={busy}
+                  onChange={(code) => {
+                    setTarget(code);
+                    onDirty?.(true);
+                  }}
+                />
                 <Label htmlFor={`sql-id-${service}`}>Feature ID column</Label>
                 <Select
                   value={idColumn}

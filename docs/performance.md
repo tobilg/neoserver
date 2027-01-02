@@ -72,6 +72,14 @@ When OpenTelemetry is enabled, cache instruments include used/max bytes, dropped
 
 Use indexes on PostGIS geometry, filter, sort, and identifier columns used by clients.
 
+## Regional feature downloads
+
+Measure the same selection twice with an explicit output CRS, first with a warmed response cache and then with `Cache-Control: no-store`. Keep the page size, filter, geometry complexity and client concurrency fixed. Verify the feature IDs and coordinates in both responses. A warm hit can hide the cost of transforming a page for a new query.
+
+For frequently changing data, measure on-demand transformation in the actual serving backend. Different coordinate operations can have different setup costs even for small pages. For a stable dataset served mainly in one regional CRS, consider converting a separate copy during [managed import](projections.md#source-and-deployment-requirements). For example, with verified longitude/latitude input, `source_srid: 4326` and `target_srid: 7791` convert the stored coordinates once. Keep the original data and refresh the copy when it changes.
+
+Setting a layer's `target_crs` changes the publication preference without rewriting the source. Request the regional CRS explicitly for OGC API Features. The default GeoJSON response still uses longitude and latitude, so a regional copy shifts the conversion cost to those requests. Check both workloads before switching the publication.
+
 ## Rendering and tiles
 
 WMS controls image dimensions, total pixels, rendered features/vertices, concurrent renders, queue wait, and geometry simplification.

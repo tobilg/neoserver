@@ -222,3 +222,59 @@ func TestLiveSharedPoolLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveProjectedWritesAndRollback(t *testing.T) {
+	ds, err := New("projection-writes", liveInsertConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	layer := "public.test_projected_writes_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if _, err := ds.pool.Exec(ctx, "CREATE TABLE "+layer+" (id SERIAL PRIMARY KEY, geom geometry(Point,4326) NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	defer ds.pool.Exec(context.Background(), "DROP TABLE "+layer)
+	feature := func(x string) datasource.FeatureData {
+		return datasource.FeatureData{GeometrySRID: 32632, Geometry: `<gml:Point xmlns:gml="http://www.opengis.net/gml/3.2" srsName="EPSG:32632"><gml:pos>` + x + ` 0</gml:pos></gml:Point>`}
+	}
+	read := func() {
+		t.Helper()
+		var ok bool
+		if err := ds.pool.QueryRow(ctx, "SELECT count(*)=1 AND bool_and(ST_DWithin(geom,ST_SetSRID(ST_Point(9,0),4326),1e-8)) FROM "+layer).Scan(&ok); err != nil || !ok {
+			t.Fatalf("expected one point at (9,0): %v", err)
+		}
+	}
+	if err := ds.AtomicWrite(ctx, func(w datasource.FeatureWriter) error {
+		_, err := w.Insert(ctx, layer, []datasource.FeatureData{feature("500000")})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if err := ds.AtomicWrite(ctx, func(w datasource.FeatureWriter) error {
+		f := feature("600000")
+		if _, err := w.Update(ctx, layer, map[string]any{"geom": datasource.GeometryValue{GML: f.Geometry, SRID: f.GeometrySRID}}, "id=$1", []any{1}); err != nil {
+			return err
+		}
+		_, err := w.Replace(ctx, layer, feature("500000"), "id=$1", []any{1})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	deleted := 0
+	if err := ds.AtomicWrite(ctx, func(w datasource.FeatureWriter) error {
+		var err error
+		deleted, err = w.Delete(ctx, layer, "ST_Intersects(geom,ST_Transform(ST_MakeEnvelope(499999,-1,500001,1,32632),4326))", nil)
+		if err != nil {
+			return err
+		}
+		_, err = w.Insert(ctx, layer, []datasource.FeatureData{feature("NaN")})
+		return err
+	}); err == nil || deleted != 1 {
+		t.Fatalf("invalid geometry must roll back prior delete: deleted=%d err=%v", deleted, err)
+	}
+	read()
+}

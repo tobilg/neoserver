@@ -32,6 +32,10 @@ func (s *fencedJobStore) GetTileCacheJob(ctx context.Context, id string) (*Job, 
 	return s.store.GetTileCacheJob(ctx, id)
 }
 
+func (s *fencedJobStore) ActiveGridJobs(ctx context.Context, grid string) ([]string, error) {
+	return s.store.ActiveGridJobs(ctx, grid)
+}
+
 func (s *fencedJobStore) ListTileCacheJobs(ctx context.Context, workspaceID string, limit int) ([]*Job, error) {
 	return s.store.ListTileCacheJobs(ctx, workspaceID, limit)
 }

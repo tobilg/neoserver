@@ -9,17 +9,21 @@ import (
 	"testing"
 
 	_ "github.com/duckdb/duckdb-go/v2"
+	"github.com/paulmach/orb"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	_ "github.com/tobilg/neoserver/internal/datasource/duckdb"
 	_ "github.com/tobilg/neoserver/internal/datasource/geoparquet"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	_ "github.com/tobilg/neoserver/internal/datasource/rasterfile"
 	_ "github.com/tobilg/neoserver/internal/datasource/vectorfile"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/staccatalog"
 	"github.com/tobilg/neoserver/internal/stacmodel"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
+	"math"
 )
 
 func TestProviderPublicationsAndSQLViewBoundary(t *testing.T) {
@@ -154,9 +158,17 @@ func TestRasterPublicationNeedsTimeAndKeepsStableIDs(t *testing.T) {
 	}
 	c.Binding.Mapping.Datetime = staccatalog.Value{Constant: "2026-01-01T00:00:00Z"}
 	var ids []string
+	c.Binding.Mapping.Extensions = []string{"https://stac-extensions.github.io/projection/v2.0.0/schema.json"}
 	for i := 0; i < 2; i++ {
+		if i == 1 {
+			cov.Projection = &projection.Plan{Target: 3035}
+		}
+
 		_, err = a.Scan(ctx, ws, c, 100, func(d stacmodel.Document, assets []staccatalog.LocalAsset) error {
 			ids = append(ids, d.String("id"))
+			if got := d.Object("assets").Object("data").String("proj:code"); got != crs.ToEPSG(coverages[0].Info.SRID) {
+				t.Fatalf("native asset CRS lost: %q", got)
+			}
 			if len(assets) != 1 || assets[0].Path != source {
 				t.Fatalf("local binding: %+v", assets)
 			}
@@ -171,5 +183,40 @@ func TestRasterPublicationNeedsTimeAndKeepsStableIDs(t *testing.T) {
 	}
 	if _, err = os.Stat(source); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFootprintCRS84Wrapping(t *testing.T) {
+	for _, tc := range []struct {
+		srid   int
+		bounds [4]float64
+	}{
+		{4326, [4]float64{170, -10, -170, 10}},
+		{32660, [4]float64{700000, 1000, 900000, 100000}},
+	} {
+		g, err := footprint(tc.bounds, tc.srid)
+		if err != nil || g.String("type") != "MultiPolygon" {
+			t.Fatalf("EPSG:%d did not split: %v", tc.srid, err)
+		}
+		b, err := stacmodel.GeometryBounds(g)
+		if err != nil || b[0] != -180 || b[3] != 180 {
+			t.Fatalf("unexpected bounds %v: %v", b, err)
+		}
+		polys := g["coordinates"].(orb.MultiPolygon)
+		if len(polys) != 2 {
+			t.Fatalf("got %d polygon parts", len(polys))
+		}
+		for _, p := range polys {
+			for _, pt := range p[0] {
+				if math.Abs(pt[0]) < 160 {
+					t.Fatalf("spurious Greenwich crossing: %v", pt)
+				}
+			}
+		}
+	}
+	for _, b := range [][4]float64{{0, -91, 1, 1}, {math.NaN(), 0, 1, 1}} {
+		if _, err := footprint(b, 4326); err == nil {
+			t.Fatal("invalid footprint accepted")
+		}
 	}
 }

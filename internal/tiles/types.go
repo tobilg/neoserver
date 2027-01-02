@@ -1,5 +1,7 @@
 package tiles
 
+import "github.com/tobilg/neoserver/internal/tilegrid"
+
 // Link represents an OGC API link.
 type Link struct {
 	Templated bool   `json:"templated,omitempty"`
@@ -37,17 +39,7 @@ type TileMatrixSetsResponse struct {
 }
 
 // TileMatrix represents a single tile matrix (zoom level).
-type TileMatrix struct {
-	ID               string    `json:"id"`
-	ScaleDenominator float64   `json:"scaleDenominator"`
-	CellSize         float64   `json:"cellSize"`
-	CornerOfOrigin   string    `json:"cornerOfOrigin,omitempty"`
-	PointOfOrigin    []float64 `json:"pointOfOrigin"`
-	TileWidth        int       `json:"tileWidth"`
-	TileHeight       int       `json:"tileHeight"`
-	MatrixWidth      int       `json:"matrixWidth"`
-	MatrixHeight     int       `json:"matrixHeight"`
-}
+type TileMatrix = tilegrid.Matrix
 
 // TileMatrixSetDefinition represents a complete TileMatrixSet definition.
 type TileMatrixSetDefinition struct {
@@ -61,6 +53,8 @@ type TileMatrixSetDefinition struct {
 	BoundingBox       *BoundingBox `json:"boundingBox,omitempty"`
 	TileMatrices      []TileMatrix `json:"tileMatrices"`
 	cacheDigest       string
+	grid              *tilegrid.Grid
+	srid              int
 }
 
 // BoundingBox represents a bounding box in the tile matrix set.

@@ -37,6 +37,8 @@ Coverage publication also accepts `wcs20_coverage_subtype` with the exact value 
 
 ## Workspace capabilities
 
+A [publication target](projections.md) leaves the native coverage grid as the default. Configure and request subset and output projections independently.
+
 Enable only the profiles and formats intended for a workspace:
 
 ```bash

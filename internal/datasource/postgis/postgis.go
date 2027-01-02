@@ -232,8 +232,8 @@ func (ds *DataSource) DiscoverLayers(ctx context.Context) ([]*datasource.Discove
 			Description:    description,
 			GeometryColumn: geomCol,
 			GeometryType:   geomType,
-			SRID:           srid,
-			IDColumn:       idCol,
+			SRID:           srid, CRSOrigin: "metadata",
+			IDColumn: idCol,
 		})
 	}
 
@@ -419,7 +419,10 @@ func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, p datasource.Query
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -642,7 +645,10 @@ func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, p datasource.Quer
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -730,7 +736,10 @@ func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, p datasource.Que
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -901,26 +910,8 @@ func pgTypeToJSON(pgType string) datasource.JSONType {
 	}
 }
 
-func buildBBoxPredicate(geomExpr string, sourceSRID, bboxSRID, argPos int, bbox *datasource.BBox) (string, []any, int) {
-	bboxSRID = nonZero(bboxSRID, 4326)
-	sourceSRID = nonZero(sourceSRID, 4326)
-	parts := bbox.Parts(bboxSRID)
-	clauses := make([]string, 0, len(parts))
-	args := make([]any, 0, len(parts)*4)
-	for _, part := range parts {
-		envelope := fmt.Sprintf("ST_MakeEnvelope($%d,$%d,$%d,$%d,%d)", argPos, argPos+1, argPos+2, argPos+3, bboxSRID)
-		if sourceSRID != bboxSRID {
-			envelope = fmt.Sprintf("ST_Transform(%s, %d)", envelope, sourceSRID)
-		}
-		clauses = append(clauses, fmt.Sprintf("ST_Intersects(%s, %s)", geomExpr, envelope))
-		args = append(args, part.MinX, part.MinY, part.MaxX, part.MaxY)
-		argPos += 4
-	}
-	predicate := clauses[0]
-	if len(clauses) > 1 {
-		predicate = "(" + strings.Join(clauses, " OR ") + ")"
-	}
-	return predicate, args, argPos
+func buildBBoxPredicate(geomExpr string, sourceSRID, bboxSRID, argPos int, bbox *datasource.BBox) (string, []any, int, error) {
+	return datasource.BBoxPredicate(datasource.SQLPostGIS, geomExpr, nonZero(sourceSRID, 4326), bboxSRID, argPos, bbox)
 }
 
 func buildProjectedProperties(info *datasource.LayerInfo, requested []string, alias string) string {
@@ -1017,8 +1008,12 @@ func (ds *DataSource) insert(ctx context.Context, exec writeExecutor, layer stri
 		if feature.Geometry != "" {
 			columns = append(columns, sqlutil.QuoteIdent(info.GeometryColumn))
 			// Parse GML geometry and convert to PostGIS
-			placeholders = append(placeholders, geometryExpression(argPos, feature.GeometrySRID, info.SRID))
-			args = append(args, feature.Geometry)
+			ewkb, err := checkedGeometry(ctx, exec, feature.Geometry, feature.GeometrySRID, info.SRID)
+			if err != nil {
+				return nil, err
+			}
+			placeholders = append(placeholders, fmt.Sprintf("ST_GeomFromEWKB($%d::bytea)", argPos))
+			args = append(args, ewkb)
 			argPos++
 		}
 
@@ -1170,8 +1165,12 @@ func (ds *DataSource) update(ctx context.Context, exec writeExecutor, layer stri
 			if !ok {
 				return nil, fmt.Errorf("geometry requires validated GML and an input CRS")
 			}
-			setClauses = append(setClauses, fmt.Sprintf("%s = %s", sqlutil.QuoteIdent(propName), geometryExpression(argPos, geometry.SRID, info.SRID)))
-			updateArgs = append(updateArgs, geometry.GML)
+			ewkb, err := checkedGeometry(ctx, exec, geometry.GML, geometry.SRID, info.SRID)
+			if err != nil {
+				return nil, err
+			}
+			setClauses = append(setClauses, fmt.Sprintf("%s = ST_GeomFromEWKB($%d::bytea)", sqlutil.QuoteIdent(propName), argPos))
+			updateArgs = append(updateArgs, ewkb)
 			argPos++
 			continue
 		}
@@ -1267,8 +1266,12 @@ func (ds *DataSource) replace(ctx context.Context, exec writeExecutor, layer str
 
 	// Add geometry if provided
 	if feature.Geometry != "" {
-		setClauses = append(setClauses, fmt.Sprintf("%s = %s", sqlutil.QuoteIdent(info.GeometryColumn), geometryExpression(argPos, feature.GeometrySRID, info.SRID)))
-		updateArgs = append(updateArgs, feature.Geometry)
+		ewkb, err := checkedGeometry(ctx, exec, feature.Geometry, feature.GeometrySRID, info.SRID)
+		if err != nil {
+			return nil, err
+		}
+		setClauses = append(setClauses, fmt.Sprintf("%s = ST_GeomFromEWKB($%d::bytea)", sqlutil.QuoteIdent(info.GeometryColumn), argPos))
+		updateArgs = append(updateArgs, ewkb)
 		argPos++
 	}
 
@@ -1472,14 +1475,11 @@ func (ds *DataSource) DiscoverSQLViewColumns(ctx context.Context, sql string) (*
 // checkGeometryColumn checks if a column is a geometry column and returns its type and SRID.
 func (ds *DataSource) checkGeometryColumn(ctx context.Context, sql, colName string) (bool, string, int) {
 	// Try to get geometry type and SRID using PostGIS functions
+	// An arbitrary first row cannot establish a view's coordinate system.
+	// Report heterogeneous and unknown results as unknown.
 	checkSQL := fmt.Sprintf(`
-		SELECT
-			GeometryType(%s) AS geom_type,
-			ST_SRID(%s) AS srid
-		FROM (%s) AS _sqlview_check
-		WHERE %s IS NOT NULL
-		LIMIT 1
-	`, sqlutil.QuoteIdent(colName), sqlutil.QuoteIdent(colName), sql, sqlutil.QuoteIdent(colName))
+ SELECT COALESCE(min(GeometryType(%[1]s)),''),CASE WHEN min(ST_SRID(%[1]s))=max(ST_SRID(%[1]s)) THEN min(ST_SRID(%[1]s)) ELSE 0 END
+ FROM (%[2]s) AS _sqlview_check WHERE %[1]s IS NOT NULL`, sqlutil.QuoteIdent(colName), sql)
 
 	var geomType string
 	var srid int
@@ -1489,9 +1489,7 @@ func (ds *DataSource) checkGeometryColumn(ctx context.Context, sql, colName stri
 	}
 
 	if geomType != "" {
-		if srid == 0 {
-			srid = 4326 // Default to WGS84
-		}
+
 		return true, geomType, srid
 	}
 
@@ -1675,7 +1673,10 @@ func (ds *DataSource) buildSQLViewListSQL(config *datasource.SQLViewConfig, p da
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -1792,7 +1793,10 @@ func (ds *DataSource) buildSQLViewWKBSQL(config *datasource.SQLViewConfig, p dat
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -1878,7 +1882,10 @@ func (ds *DataSource) buildSQLViewCountSQL(config *datasource.SQLViewConfig, p d
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := buildBBoxPredicate("v."+geom, config.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg

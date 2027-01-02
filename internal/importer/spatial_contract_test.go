@@ -116,3 +116,64 @@ func TestParquetTransformRepresentation(t *testing.T) {
 		}
 	}
 }
+
+func TestImportStorageAndPresentationTargets(t *testing.T) {
+	m, catalog, ws := revisionFixture(t)
+	ctx := context.Background()
+	body := strings.Replace(revisionGeoJSON, "[10,20]", "[9,45]", 1)
+	job, err := m.CreateUpload(ctx, ws, "italy", "italy.geojson", "test", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	job = runRevisionJob(t, m)
+	if job.Discovery == nil {
+		t.Fatalf("discovery: %+v", job)
+	}
+	source := job.Discovery.Layers[0]
+	plan := store.ImportPlan{ServiceName: "italy", Layers: []store.ImportLayerPlan{{SourceLayer: source.Name, PublicID: "parcels", SourceSRID: 4326, TargetSRID: 25832, TargetCRS: "EPSG:4979", Enabled: true}}}
+	if _, err := m.SetPlan(ctx, job.ID, plan); err == nil {
+		t.Fatal("3D target accepted")
+	}
+	plan.Layers[0].TargetCRS = "https://www.opengis.net/def/crs/EPSG/0/7791"
+	if _, err := m.SetPlan(ctx, job.ID, plan); err != nil {
+		t.Fatal(err)
+	}
+	job = runRevisionJob(t, m)
+	if job.Status != store.ImportReadyToPublish {
+		t.Fatalf("transform: %s", job.ErrorMessage)
+	}
+	if _, err := m.Publish(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	services, err := catalog.ListServices(ctx, ws)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("%v %v", services, err)
+	}
+	layers, err := catalog.ListLayers(ctx, services[0].ID)
+	if err != nil || len(layers) != 1 {
+		t.Fatalf("%v %v", layers, err)
+	}
+	layer := layers[0]
+	if layer.CRSDefault != 25832 || layer.TargetCRS != "EPSG:7791" || layer.NativeExtent == nil || layer.NativeExtent.SRID != 25832 || math.Abs(layer.NativeExtent.MinX-500000) > 1 {
+		t.Fatalf("wrong publication metadata: %+v", layer)
+	}
+}
+
+func TestSourceOverrideConfirmation(t *testing.T) {
+	m := &Manager{}
+	m.cfg.MaxLayers = 1
+	job := &store.ImportJob{Discovery: &store.ImportDiscovery{Layers: []store.ImportDiscoveredLayer{{Name: "points", SRID: 4326}}}}
+	plan := &store.ImportPlan{ServiceName: "places", Layers: []store.ImportLayerPlan{{SourceLayer: "points", PublicID: "points", SourceSRID: 25832}}}
+	if err := m.validatePlan(job, plan); err == nil || !strings.Contains(err.Error(), "confirm_source_override") {
+		t.Fatalf("unconfirmed override: %v", err)
+	}
+	plan.Layers[0].ConfirmSourceOverride = true
+	if err := m.validatePlan(job, plan); err != nil {
+		t.Fatal(err)
+	}
+	plan.Layers[0].ConfirmSourceOverride = false
+	job.Discovery.Layers[0].SRID = 0
+	if err := m.validatePlan(job, plan); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -18,6 +18,13 @@ func Middleware(registry *Registry) func(http.Handler) http.Handler {
 				return
 			}
 
+			doneGrid, ok := registry.guardGridRequest(w, r, workspaceName)
+			if !ok {
+				return
+			}
+			if doneGrid != nil {
+				defer doneGrid()
+			}
 			ws, release, ok := registry.Acquire(workspaceName)
 			if !ok {
 				http.NotFound(w, r)

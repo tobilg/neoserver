@@ -46,21 +46,22 @@ type Dependencies struct {
 
 // handler contains all management API handlers.
 type handler struct {
-	cfg        conf.Config
-	store      store.Store
-	registry   *workspace.Registry
-	enforcer   *rbac.Enforcer
-	logger     *slog.Logger
-	cache      *cache.Manager
-	tileCache  *tilecache.Manager
-	tileEngine *tiles.Engine
-	tileJobs   *tilejobs.Manager
-	mosaic     *mosaiccatalog.Manager
-	stac       *stacsource.Manager
-	lifecycle  *cataloglifecycle.Coordinator
-	importer   *importer.Manager
-	audit      *audit.Manager
-	loginRate  *identity.FailureLimiter
+	validations validationQueue
+	cfg         conf.Config
+	store       store.Store
+	registry    *workspace.Registry
+	enforcer    *rbac.Enforcer
+	logger      *slog.Logger
+	cache       *cache.Manager
+	tileCache   *tilecache.Manager
+	tileEngine  *tiles.Engine
+	tileJobs    *tilejobs.Manager
+	mosaic      *mosaiccatalog.Manager
+	stac        *stacsource.Manager
+	lifecycle   *cataloglifecycle.Coordinator
+	importer    *importer.Manager
+	audit       *audit.Manager
+	loginRate   *identity.FailureLimiter
 }
 
 // RegisterRoutes registers all management API routes.
@@ -134,6 +135,7 @@ func RegisterRoutes(r chi.Router, deps Dependencies) {
 		r.Route("/tile-matrix-sets", func(r chi.Router) {
 			r.Use(rbac.RequireSuperAdmin())
 			r.Get("/", h.listTileMatrixSets)
+			r.Post("/validate", h.validateTileMatrixSet)
 			r.Get("/{tileMatrixSet}", h.getTileMatrixSet)
 			r.Put("/{tileMatrixSet}", h.putTileMatrixSet)
 			r.Delete("/{tileMatrixSet}", h.deleteTileMatrixSet)
@@ -154,6 +156,7 @@ func RegisterRoutes(r chi.Router, deps Dependencies) {
 				r.Use(h.canonicalWorkspace)
 				r.Use(rbac.RequireWorkspaceAdmin(deps.Enforcer))
 				r.Get("/summary", h.workspaceSummary)
+				r.Get("/projections", h.searchProjections)
 				h.registerSTAC(r)
 				r.Get("/roles", h.listWorkspaceRoles)
 				r.Get("/tile-matrix-sets", h.listWorkspaceTileMatrixSets)
@@ -290,6 +293,11 @@ func RegisterRoutes(r chi.Router, deps Dependencies) {
 
 				// Settings routes (per service type)
 				r.Route("/settings", func(r chi.Router) {
+					r.Get("/projections", h.getProjections)
+					r.Put("/projections", h.changeProjections)
+					r.Post("/projections/validate", h.changeProjections)
+					r.Get("/projections/validations/{validation}", h.validationStatus)
+					r.Delete("/projections/validations/{validation}", h.validationStatus)
 					r.Route("/wms", func(r chi.Router) {
 						r.Get("/", h.getWMSSettings)
 						r.Put("/", h.updateWMSSettings)
@@ -323,6 +331,7 @@ func RegisterRoutes(r chi.Router, deps Dependencies) {
 					r.Route("/jobs", func(r chi.Router) {
 						r.Get("/", h.listTileCacheJobs)
 						r.Post("/", h.createTileCacheJob)
+						r.Post("/estimate", h.estimateTileCacheJob)
 						r.Get("/{job}", h.getTileCacheJob)
 						r.Get("/{job}/progress", h.getTileCacheJobProgress)
 						r.Delete("/{job}", h.cancelTileCacheJob)

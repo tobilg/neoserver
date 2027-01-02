@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	_ "github.com/duckdb/duckdb-go/v2"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/filter"
@@ -51,6 +52,7 @@ type DataSource struct {
 	geomCol    string
 	idCol      string
 	srid       int
+	crsOrigin  string
 	layerCache map[string]*datasource.LayerInfo
 	cacheMu    sync.RWMutex
 }
@@ -115,8 +117,13 @@ func New(id string, cfg Config) (*DataSource, error) {
 		layerCache: make(map[string]*datasource.LayerInfo),
 	}
 
-	// Verify the file can be read
-	if err := ds.verifyFile(context.Background()); err != nil {
+	ds.crsOrigin = "format_default"
+	if cfg.SRID > 0 {
+		ds.crsOrigin = "override"
+	}
+	// Read the footer once. Missing CRS means CRS84 in GeoParquet,
+	// whereas explicit null means unknown and must never be treated as 4326.
+	if err := ds.readMetadata(context.Background(), cfg); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -161,11 +168,70 @@ func (ds *DataSource) ID() string {
 	return ds.id
 }
 
-// verifyFile checks if the parquet file can be read
-func (ds *DataSource) verifyFile(ctx context.Context) error {
-	query := fmt.Sprintf(`SELECT COUNT(*) FROM read_parquet(%s) LIMIT 1`, sqlutil.QuoteLiteral(ds.path))
-	var count int
-	return ds.db.QueryRowContext(ctx, query).Scan(&count)
+func (ds *DataSource) readMetadata(ctx context.Context, cfg Config) error {
+	rows, err := ds.db.QueryContext(ctx, `SELECT value FROM parquet_kv_metadata(?) WHERE key='geo'`, ds.path)
+	if err != nil {
+		return fmt.Errorf("read GeoParquet metadata: %w", err)
+	}
+	defer rows.Close()
+	seen := false
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var meta struct {
+			Primary string `json:"primary_column"`
+			Columns map[string]struct {
+				CRS json.RawMessage `json:"crs"`
+			} `json:"columns"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return fmt.Errorf("invalid GeoParquet metadata: %w", err)
+		}
+		col := cfg.GeometryColumn
+		if col == "" {
+			col = meta.Primary
+		}
+		if col == "" {
+			return errors.New("missing GeoParquet geometry column")
+		}
+		column, ok := meta.Columns[col]
+		if !ok {
+			return errors.New("geometry column missing from GeoParquet metadata")
+		}
+		srid := cfg.SRID
+		if srid == 0 {
+			srid = metadataSRID(column.CRS)
+			if srid == 0 {
+				ds.crsOrigin = "unknown"
+			} else if column.CRS != nil {
+				ds.crsOrigin = "metadata"
+			}
+		}
+		if seen && (ds.geomCol != col || ds.srid != srid) {
+			return errors.New("mixed GeoParquet geometry columns or coordinate systems")
+		}
+		ds.geomCol, ds.srid = col, srid
+		seen = true
+	}
+	return rows.Err()
+}
+
+func metadataSRID(raw json.RawMessage) int {
+	if raw == nil {
+		return 4326
+	}
+	var def struct {
+		ID struct {
+			Authority string
+			Code      json.RawMessage
+		}
+	}
+	if json.Unmarshal(raw, &def) != nil {
+		return 0
+	}
+	return crs.MustParse(def.ID.Authority + ":" + strings.Trim(string(def.ID.Code), `"`))
 }
 
 // DiscoverLayers discovers available layers from GeoParquet.
@@ -195,8 +261,8 @@ func (ds *DataSource) DiscoverLayers(ctx context.Context) ([]*datasource.Discove
 			Title:          ds.tableName,
 			GeometryColumn: geomCol,
 			GeometryType:   geomType,
-			SRID:           ds.srid,
-			IDColumn:       idCol,
+			SRID:           ds.srid, CRSOrigin: ds.crsOrigin,
+			IDColumn: idCol,
 		},
 	}, nil
 }
@@ -362,6 +428,9 @@ func (ds *DataSource) QueryByID(ctx context.Context, layer, featureID string, ou
 		return nil, false, fmt.Errorf("layer %s has no ID column", layer)
 	}
 
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return nil, false, err
+	}
 	query := ds.buildFeatureByIDSQL(info, outputSRID)
 	arg, err := parseFeatureID(info.PGTypes[info.IDColumn], featureID)
 	if err != nil {
@@ -441,6 +510,9 @@ func (ds *DataSource) QueryWKBStream(ctx context.Context, layer string, params d
 
 // buildWKBSQL builds a SQL query that returns WKB geometry and properties JSON.
 func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	sourceGeom := parquetGeometry(info)
 
@@ -476,31 +548,16 @@ func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, p datasource.Query
 	var whereParts []string
 	var args []any
 
-	if p.BBox != nil {
-		bboxSRID := p.BBoxSRID
-		if bboxSRID == 0 {
-			bboxSRID = 4326
-		}
-		var bboxClauses []string
-		for _, part := range p.BBox.Parts(bboxSRID) {
-			bboxWKT := fmt.Sprintf("POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))",
-				part.MinX, part.MinY,
-				part.MaxX, part.MinY,
-				part.MaxX, part.MaxY,
-				part.MinX, part.MaxY,
-				part.MinX, part.MinY)
-			if bboxSRID != info.SRID {
-				bboxClauses = append(bboxClauses, fmt.Sprintf("ST_Intersects(%s, ST_Transform(ST_GeomFromText('%s'), 'EPSG:%d', 'EPSG:%d', always_xy := true))",
-					sourceGeom, bboxWKT, bboxSRID, info.SRID))
-			} else {
-				bboxClauses = append(bboxClauses, fmt.Sprintf("ST_Intersects(%s, ST_GeomFromText('%s'))",
-					sourceGeom, bboxWKT))
-			}
-		}
-		whereParts = append(whereParts, "("+strings.Join(bboxClauses, " OR ")+")")
-	}
-
 	argPos := 1
+	if p.BBox != nil {
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(sourceGeom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
+		whereParts = append(whereParts, predicate)
+		args = append(args, bboxArgs...)
+		argPos = nextArg
+	}
 	// Compile the supplied predicate using DuckDB's SQL dialect.
 	if err := datasource.AppendQueryPredicate(p, datasource.PredicateOptions{Dialect: datasource.SQLDuckDB, TableAlias: "t", GeometryExpression: parquetGeometry(info)}, &whereParts, &args, &argPos); err != nil {
 		return "", nil, err
@@ -678,7 +735,8 @@ func (ds *DataSource) buildProperties(columns []columnInfo, geomCol string) ([]d
 
 // Health checks the data source connection.
 func (ds *DataSource) Health(ctx context.Context) error {
-	return ds.verifyFile(ctx)
+	var count int
+	return ds.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM read_parquet(?)", ds.path).Scan(&count)
 }
 
 // Close releases resources.
@@ -688,6 +746,9 @@ func (ds *DataSource) Close() error {
 }
 
 func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	p.SortBy = datasource.StableSort(p.SortBy, info.IDColumn)
 
@@ -728,7 +789,10 @@ func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, p datasource.Quer
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate(parquetGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(parquetGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -817,6 +881,9 @@ func (ds *DataSource) buildFeatureByIDSQL(info *datasource.LayerInfo, outSRID in
 }
 
 func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := p.ValidateCountCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 
 	var whereParts []string
@@ -825,7 +892,10 @@ func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, p datasource.Que
 
 	// BBox filter
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate(parquetGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate(parquetGeometry(info), info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg

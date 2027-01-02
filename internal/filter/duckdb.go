@@ -498,6 +498,10 @@ func (p *duckdbParser) parseGeomExpr() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	wkt, err = DensifyWKT(wkt, p.opt.FilterSRID, p.opt.SourceSRID)
+	if err != nil {
+		return "", err
+	}
 	ph := p.addArg(wkt)
 	sql := fmt.Sprintf("ST_GeomFromText(CAST(%s AS VARCHAR))", ph)
 	if p.opt.SourceSRID != 0 && p.opt.SourceSRID != p.opt.FilterSRID {

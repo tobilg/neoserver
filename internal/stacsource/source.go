@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/airbusgeo/godal"
+	"github.com/paulmach/orb"
+	"github.com/paulmach/orb/clip"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
 	"github.com/tobilg/neoserver/internal/mosaiccatalog"
@@ -444,63 +446,78 @@ func mappedItem(collection string, b *staccatalog.Binding, f, p stacmodel.Docume
 func setExtent(d stacmodel.Document, b [6]float64) {
 	d["extent"] = stacmodel.Document{"spatial": stacmodel.Document{"bbox": [][]float64{{b[0], b[1], b[3], b[4]}}}, "temporal": stacmodel.Document{"interval": [][]any{{nil, nil}}}}
 }
+
+// footprint is always CRS84, independent of any layer's read target.
+// Sample each edge before projecting and split across the dateline instead
+// of drawing a chord through Greenwich.
 func footprint(b [4]float64, srid int) (stacmodel.Document, error) {
 	if srid <= 0 {
 		return nil, fmt.Errorf("source CRS is unknown")
 	}
-	xs, ys := []float64{}, []float64{}
-	for edge := 0; edge < 4; edge++ {
-		for i := 0; i < 16; i++ {
-			t := float64(i) / 16
-			switch edge {
-			case 0:
-				xs = append(xs, b[0]+t*(b[2]-b[0]))
-				ys = append(ys, b[1])
-			case 1:
-				xs = append(xs, b[2])
-				ys = append(ys, b[1]+t*(b[3]-b[1]))
-			case 2:
-				xs = append(xs, b[2]-t*(b[2]-b[0]))
-				ys = append(ys, b[3])
-			case 3:
-				xs = append(xs, b[0])
-				ys = append(ys, b[3]-t*(b[3]-b[1]))
+	parts, err := crs.SplitBounds(b, srid)
+	if err != nil {
+		return nil, fmt.Errorf("source footprint: %w", err)
+	}
+	var polygons orb.MultiPolygon
+	for _, part := range parts {
+		corners := [4][2]float64{{part[0], part[1]}, {part[2], part[1]}, {part[2], part[3]}, {part[0], part[3]}}
+		points := make([][2]float64, 0, 64)
+		for i, start := range corners {
+			end := corners[(i+1)%4]
+			for j := range 16 {
+				t := float64(j) / 16
+				points = append(points, [2]float64{start[0] + t*(end[0]-start[0]), start[1] + t*(end[1]-start[1])})
 			}
 		}
-	}
-	if srid != 4326 {
-		src, err := godal.NewSpatialRefFromEPSG(srid)
+		xy, err := crs.ControlPoints(srid, 4326, points, false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("cannot transform source footprint: %w", err)
 		}
-		defer src.Close()
-		dst, err := godal.NewSpatialRefFromEPSG(4326)
-		if err != nil {
-			return nil, err
-		}
-		defer dst.Close()
-		tr, err := godal.NewTransform(src, dst)
-		if err != nil {
-			return nil, err
-		}
-		defer tr.Close()
-		ok := make([]bool, len(xs))
-		if err = tr.TransformEx(xs, ys, nil, ok); err != nil {
-			return nil, err
-		}
-		for _, v := range ok {
-			if !v {
-				return nil, fmt.Errorf("cannot transform source footprint")
+		ring := make(orb.Ring, 0, len(xy)+1)
+		for i, p := range xy {
+			if math.Abs(p[0]) > 180+1e-8 || math.Abs(p[1]) > 90+1e-8 {
+				return nil, fmt.Errorf("source footprint outside CRS84")
 			}
+			p[0] = min(180, max(-180, p[0]))
+			p[1] = min(90, max(-90, p[1]))
+			if i > 0 {
+				p[0] += 360 * math.Round((ring[i-1][0]-p[0])/360)
+			}
+			ring = append(ring, p)
+		}
+		if math.Abs(ring[len(ring)-1][0]-ring[0][0]) > 180 {
+			return nil, fmt.Errorf("source footprint winds around a pole")
+		}
+		ring = append(ring, ring[0])
+		bounds := ring.Bound()
+		if bounds.Min[0] >= -180 && bounds.Max[0] <= 180 {
+			polygons = append(polygons, orb.Polygon{ring})
+			continue
+		}
+		if bounds.Max[0]-bounds.Min[0] > 360 {
+			return nil, fmt.Errorf("ambiguous wrapped footprint")
+		}
+		for _, offset := range []float64{-360, 0, 360} {
+			window := orb.Bound{Min: orb.Point{offset - 180, -90}, Max: orb.Point{offset + 180, 90}}
+			if bounds.Max[0] <= window.Min[0] || bounds.Min[0] >= window.Max[0] {
+				continue
+			}
+			piece := clip.Ring(window, ring.Clone())
+			if len(piece) < 4 {
+				return nil, fmt.Errorf("invalid wrapped footprint")
+			}
+			for i := range piece {
+				piece[i][0] -= offset
+			}
+			polygons = append(polygons, orb.Polygon{piece})
 		}
 	}
-	ring := [][]float64{}
-	for i := range xs {
-		ring = append(ring, []float64{xs[i], ys[i]})
+	if len(polygons) == 1 {
+		return stacmodel.Document{"type": "Polygon", "coordinates": polygons[0]}, nil
 	}
-	ring = append(ring, ring[0])
-	return stacmodel.Document{"type": "Polygon", "coordinates": [][][]float64{ring}}, nil
+	return stacmodel.Document{"type": "MultiPolygon", "coordinates": polygons}, nil
 }
+
 func fileGuard(ctx context.Context, s *workspace.Service) (func() error, func(), error) {
 	noop := func() error { return nil }
 	release := func() {}
@@ -572,6 +589,16 @@ func (a *Adapter) scanRaster(ctx context.Context, ws *workspace.Workspace, c *st
 		d, err := mappedItem(c.Document.String("id"), &mapping, stacmodel.Document{"geometry": geometry}, stacmodel.Document{"id": id})
 		if err != nil {
 			return err
+		}
+		// Attribute the file itself, never the workspace's preferred output.
+		asset := d.Object("assets").Object("data")
+		for _, ext := range mapping.Mapping.Extensions {
+			switch {
+			case strings.HasPrefix(ext, "https://stac-extensions.github.io/projection/v2."):
+				asset["proj:code"] = crs.ToEPSG(srid)
+			case strings.HasPrefix(ext, "https://stac-extensions.github.io/projection/v1."):
+				asset["proj:epsg"] = srid
+			}
 		}
 		return emit(d, local)
 	}

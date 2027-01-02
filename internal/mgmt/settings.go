@@ -11,7 +11,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tobilg/neoserver/internal/conf"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/store"
+	"github.com/tobilg/neoserver/internal/tiles"
 )
 
 // resolveWorkspaceIDForSettings resolves a workspace identifier (name or ID) to actual workspace ID.
@@ -181,6 +183,28 @@ func (h *handler) updateWCSSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bad Request", err.Error())
 		return
 	}
+	// Preserve previously stored entries on unrelated edits. New values must
+	// resolve locally, even when the extension is not yet enabled.
+	if ws, ok := h.registry.GetByID(workspaceID); ok && ws.Settings != nil {
+		previous := ws.Settings.WCS
+		if req.AllowedSubsettingCRS == nil {
+			req.AllowedSubsettingCRS = previous.AllowedSubsettingCRS
+		}
+		if req.AllowedOutputCRS == nil {
+			req.AllowedOutputCRS = previous.AllowedOutputCRS
+		}
+		for _, list := range []struct{ values, old []string }{{req.AllowedSubsettingCRS, previous.AllowedSubsettingCRS}, {req.AllowedOutputCRS, previous.AllowedOutputCRS}} {
+			for _, code := range list.values {
+				if slices.Contains(list.old, code) {
+					continue
+				}
+				if _, err := crs.Resolve(code); err != nil {
+					writeError(w, 422, "Invalid projection", "WCS allowlists require a supported horizontal CRS.")
+					return
+				}
+			}
+		}
+	}
 	settings := store.WCSSettings{
 		Enabled: req.Enabled, Public: req.Public, Title: req.Title, Abstract: req.Abstract,
 		MaxCells: req.MaxCells, MaxOutputBytes: req.MaxOutputBytes, ProcessingTimeoutMS: req.ProcessingTimeoutMS,
@@ -190,6 +214,10 @@ func (h *handler) updateWCSSettings(w http.ResponseWriter, r *http.Request) {
 		MaxTemporaryBytes: req.MaxTemporaryBytes,
 	}
 	if err := h.registry.UpdateWCSSettings(r.Context(), workspaceID, settings); err != nil {
+		if errors.Is(err, store.ErrProjectionConflict) {
+			writeError(w, http.StatusConflict, "Conflict", "Workspace changed while verifying WCS projections. Reload and retry.")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "Internal Error", "failed to update WCS settings")
 		return
 	}
@@ -724,6 +752,19 @@ func (h *handler) updateOGCTilesAPISettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Keep a workspace selection ordered with global grid replacement/deletion.
+	gridChangeMu.Lock()
+	defer gridChangeMu.Unlock()
+	if len(req.Settings.TileMatrixSets) > 32 {
+		writeError(w, 422, "Invalid tile grids", "Select at most 32 tile matrix sets.")
+		return
+	}
+	for i, id := range req.Settings.TileMatrixSets {
+		if tiles.GetTMSSRID(id) == 0 || slices.Contains(req.Settings.TileMatrixSets[:i], id) {
+			writeError(w, 422, "Invalid tile grid", "Choose available, distinct tile matrix sets.")
+			return
+		}
+	}
 	if req.Settings.DatasetMapLayerGroupID == nil {
 		previous, err := h.store.GetOGCTilesAPISettings(ctx, workspaceID)
 		if err != nil {
@@ -757,6 +798,9 @@ func (h *handler) updateOGCTilesAPISettings(w http.ResponseWriter, r *http.Reque
 
 	// Use registry.UpdateOGCTilesAPISettings to update both store AND runtime registry
 	if err := h.registry.UpdateOGCTilesAPISettings(ctx, workspaceID, settings); err != nil {
+		if projectionError(w, err) {
+			return
+		}
 		if errors.Is(err, store.ErrInvalidDatasetMap) {
 			writeError(w, http.StatusBadRequest, "Bad Request", err.Error())
 			return

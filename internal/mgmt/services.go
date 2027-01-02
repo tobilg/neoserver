@@ -108,6 +108,7 @@ type UpdateServiceRequest struct {
 
 // DiscoveredLayerResponse is the response for a discovered layer.
 type DiscoveredLayerResponse struct {
+	CRSOrigin      string `json:"crs_origin,omitempty"`
 	Name           string `json:"name"`
 	Schema         string `json:"schema,omitempty"`
 	Title          string `json:"title,omitempty"`
@@ -533,7 +534,7 @@ func (h *handler) discoverLayers(w http.ResponseWriter, r *http.Request) {
 			Description:    l.Description,
 			GeometryColumn: l.GeometryColumn,
 			GeometryType:   l.GeometryType,
-			SRID:           l.SRID,
+			SRID:           l.SRID, CRSOrigin: l.CRSOrigin,
 		})
 	}
 

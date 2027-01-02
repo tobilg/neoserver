@@ -1,5 +1,7 @@
 # WMTS 1.0
 
+WMTS shares the [workspace grid selection](projections.md#add-a-regional-grid) with OGC API Tiles. Read each layer’s TileMatrixSetLink before requesting regional tiles.
+
 WMTS is exposed at:
 
 ~~~text

@@ -1,6 +1,7 @@
 package wfs
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -62,8 +63,9 @@ type WFSValueReference struct {
 
 // WFSValue represents the property value
 type WFSValue struct {
-	RawXML string `xml:",innerxml"`
-	Nil    string `xml:"http://www.w3.org/2001/XMLSchema-instance nil,attr"`
+	SrsName string `xml:"srsName,attr,omitempty"`
+	RawXML  string `xml:",innerxml"`
+	Nil     string `xml:"http://www.w3.org/2001/XMLSchema-instance nil,attr"`
 }
 
 // WFSDelete represents a wfs:Delete element
@@ -89,6 +91,7 @@ type WFSNativeElement struct {
 
 // XMLFeature represents a GML feature element
 type XMLFeature struct {
+	SrsName    string `xml:"srsName,attr,omitempty"`
 	XMLName    xml.Name
 	GmlId      string `xml:"id,attr"`
 	Properties string `xml:",innerxml"` // Raw property XML
@@ -446,7 +449,7 @@ func (h *workspaceHandler) processInsert(ctx context.Context, ws *workspace.Work
 		}
 
 		// Parse feature properties from XML
-		props, geom, err := parseFeatureProperties(feature.Properties)
+		props, geom, err := parseTransactionProperties(feature.Properties)
 		if err != nil {
 			return nil, &RequestError{
 				Code:    ExceptionOperationParsingFailed,
@@ -456,8 +459,8 @@ func (h *workspaceHandler) processInsert(ctx context.Context, ws *workspace.Work
 		}
 
 		var geometry datasource.GeometryValue
-		if geom != "" {
-			geometry, err = h.transactionGeometry(geom, insert.SrsName)
+		if geom != nil {
+			geometry, err = h.transactionGeometry(geom.RawXML, cmp.Or(geom.SrsName, feature.SrsName, insert.SrsName), transactionPlan(layer, service))
 			if err != nil {
 				return nil, &RequestError{Code: ExceptionInvalidValue, Locator: "srsName", Message: err.Error()}
 			}
@@ -567,6 +570,7 @@ func (h *workspaceHandler) processUpdate(ctx context.Context, ws *workspace.Work
 		}
 
 		sql, args, _, err := CompileFES(fesFilter, FESCompileOptions{
+			Plan:              layer.Projection,
 			StartParamIndex:   1,
 			SourceSRID:        layerInfo.SRID,
 			GeometryProperty:  layerInfo.GeometryColumn,
@@ -648,7 +652,7 @@ func (h *workspaceHandler) processUpdate(ctx context.Context, ws *workspace.Work
 		var value interface{}
 		var valueErr error
 		if propName == layerInfo.GeometryColumn && prop.Value != nil && prop.Value.Nil != "true" && prop.Value.Nil != "1" {
-			value, valueErr = h.transactionGeometry(prop.Value.RawXML, update.SrsName)
+			value, valueErr = h.transactionGeometry(prop.Value.RawXML, cmp.Or(prop.Value.SrsName, update.SrsName), transactionPlan(layer, service))
 		} else {
 			value, valueErr = scalarXML(prop.Value)
 			if valueErr == nil {
@@ -736,6 +740,7 @@ func (h *workspaceHandler) processDelete(ctx context.Context, ws *workspace.Work
 	}
 
 	filterSQL, filterArgs, _, err := CompileFES(fesFilter, FESCompileOptions{
+		Plan:              layer.Projection,
 		StartParamIndex:   1,
 		SourceSRID:        layerInfo.SRID,
 		GeometryProperty:  layerInfo.GeometryColumn,
@@ -833,6 +838,7 @@ func (h *workspaceHandler) processReplace(ctx context.Context, ws *workspace.Wor
 	}
 
 	filterSQL, filterArgs, _, err := CompileFES(fesFilter, FESCompileOptions{
+		Plan:              layer.Projection,
 		StartParamIndex:   1,
 		SourceSRID:        layerInfo.SRID,
 		GeometryProperty:  layerInfo.GeometryColumn,
@@ -848,7 +854,7 @@ func (h *workspaceHandler) processReplace(ctx context.Context, ws *workspace.Wor
 		return nil, &RequestError{Code: ExceptionOperationNotSupported, Locator: "Replace", Message: "a stable feature identifier is required"}
 	}
 
-	props, geom, err := parseFeatureProperties(feature.Properties)
+	props, geom, err := parseTransactionProperties(feature.Properties)
 	if err != nil {
 		return nil, &RequestError{
 			Code:    ExceptionOperationParsingFailed,
@@ -858,8 +864,8 @@ func (h *workspaceHandler) processReplace(ctx context.Context, ws *workspace.Wor
 	}
 
 	var geometry datasource.GeometryValue
-	if geom != "" {
-		geometry, err = h.transactionGeometry(geom, replace.SrsName)
+	if geom != nil {
+		geometry, err = h.transactionGeometry(geom.RawXML, cmp.Or(geom.SrsName, feature.SrsName, replace.SrsName), transactionPlan(layer, service))
 		if err != nil {
 			return nil, &RequestError{Code: ExceptionInvalidValue, Locator: "srsName", Message: err.Error()}
 		}
@@ -906,11 +912,6 @@ func (h *workspaceHandler) processReplace(ctx context.Context, ws *workspace.Wor
 	}
 
 	return results, nil
-}
-
-// parseFeatureProperties parses feature properties from XML
-func parseFeatureProperties(propsXML string) (map[string]interface{}, string, error) {
-	return parseTransactionProperties(propsXML)
 }
 
 // isGeometryElement checks if an element name is a GML geometry type

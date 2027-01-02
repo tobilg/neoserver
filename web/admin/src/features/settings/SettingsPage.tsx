@@ -1,3 +1,7 @@
+import { Link } from "react-router";
+import { invalidateProjections } from "@/features/projections/invalidate";
+import { useListWorkspaceTileMatrixSets } from "@/api/generated/tile-matrix-sets/tile-matrix-sets";
+import { ProjectionSettingsPanel, Choices } from "./ProjectionSettingsPanel";
 import { useState, useCallback } from "react";
 import {
   useMutation,
@@ -144,7 +148,17 @@ function ServiceSettings({
   workspace: string;
   onDirty: (id: string, dirty: boolean) => void;
 }) {
-  const { config } = useAuth();
+  const { config, me } = useAuth();
+  const [showGrids, setShowGrids] = useState(false);
+  const sets = useListWorkspaceTileMatrixSets(
+    workspace,
+    { available: true },
+    { query: { enabled: showGrids, retry: false } },
+  );
+  const gridChoices = sets.data?.tile_matrix_sets?.map((grid) => ({
+    value: grid.id,
+    label: grid.id + " · " + grid.crs.split("/").pop(),
+  }));
   const client = useQueryClient();
   const query = useQuery({
     queryKey: protocol.key(workspace),
@@ -167,6 +181,15 @@ function ServiceSettings({
   const serverEnabled = config?.services[protocol.flag] === true;
   const [draft, setDraft] = useState<string | null>(null);
   const schema = protocolSchema(protocol.schema);
+  const wcsLists = ["allowed_output_crs", "allowed_subsetting_crs"];
+  let wcs: Record<string, unknown> | undefined;
+  if (protocol.id === "wcs" && settings) {
+    try {
+      wcs = draft ? JSON.parse(draft) : settings;
+    } catch {
+      /* ObjectEditor handles invalid drafts. */
+    }
+  }
   const update = useMutation({
     meta: { suppressErrorToast: true },
     mutationFn: ({
@@ -213,6 +236,8 @@ function ServiceSettings({
         onDirty(protocol.id, false);
         toast.success(protocol.name + " settings saved");
       }
+      if (protocol.id === "ogc-tiles" && variables.kind === "form")
+        await invalidateProjections(client, workspace);
       await client.invalidateQueries({
         queryKey: getGetWorkspaceSummaryQueryKey(workspace),
       });
@@ -284,7 +309,13 @@ function ServiceSettings({
       />
       <QueryError error={update.error} context="Settings were not saved" />
       {settings && (
-        <details>
+        <details
+          onToggle={(event) =>
+            setShowGrids(
+              protocol.id === "ogc-tiles" && event.currentTarget.open,
+            )
+          }
+        >
           <summary className="cursor-pointer text-sm font-medium">
             Configure {protocol.name}
             {draft !== null ? " — unsaved changes" : ""}
@@ -330,6 +361,41 @@ function ServiceSettings({
                 groups become available when enabled.
               </p>
               <QueryError
+                error={sets.error}
+                retry={sets.refetch}
+                context="Available grids could not be loaded"
+              />
+              {me?.super_admin ? (
+                <Link className="text-sm underline" to="/tile-matrix-sets">
+                  Add grid
+                </Link>
+              ) : (
+                <p className="text-sm">
+                  Need another grid? Send the server administrator its EPSG
+                  code, top-left origin, extent, initial resolution and number
+                  of levels.
+                </p>
+              )}
+              {sets.data?.tile_matrix_sets && (
+                <details>
+                  <summary className="cursor-pointer text-sm">
+                    Available grid details
+                  </summary>
+                  {sets.data.tile_matrix_sets.map((grid) => (
+                    <p key={grid.id} className="my-1 text-xs break-all">
+                      {grid.id} · {grid.crs} · Levels{" "}
+                      {grid.tileMatrices.map((level) => level.id).join(", ")}
+                      {grid.boundingBox &&
+                        " · Extent " +
+                          [
+                            ...grid.boundingBox.lowerCorner,
+                            ...grid.boundingBox.upperCorner,
+                          ].join(", ")}
+                    </p>
+                  ))}
+                </details>
+              )}
+              <QueryError
                 error={groups.error}
                 retry={() => groups.refetch()}
                 context="Layer groups could not be loaded"
@@ -344,11 +410,62 @@ function ServiceSettings({
             }}
           >
             <fieldset disabled={!serverEnabled || update.isPending}>
+              {wcs && (
+                <div className="mb-4 space-y-3">
+                  <p className="text-sm">
+                    WCS keeps its native defaults. Enable the crs extension to
+                    offer other projections.
+                  </p>
+                  {wcsLists.map((key, index) => {
+                    const list = wcs?.[key];
+                    return (
+                      <div key={key} className="space-y-1">
+                        <p className="text-sm font-medium">
+                          {index === 0
+                            ? "Allowed output projections"
+                            : "Allowed subsetting projections"}
+                        </p>
+                        <Choices
+                          workspace={workspace}
+                          label={
+                            index === 0
+                              ? "Add output projection"
+                              : "Add subsetting projection"
+                          }
+                          codes={Array.isArray(list) ? list.map(String) : []}
+                          onChange={(codes) => {
+                            setDraft(
+                              JSON.stringify({ ...wcs, [key]: codes }, null, 2),
+                            );
+                            onDirty(protocol.id, true);
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               <ObjectEditor
-                schema={schema}
+                schema={
+                  wcs
+                    ? {
+                        ...schema,
+                        properties: Object.fromEntries(
+                          Object.entries(schema.properties ?? {}).filter(
+                            ([key]) => !wcsLists.includes(key),
+                          ),
+                        ),
+                      }
+                    : schema
+                }
                 choices={
                   protocol.id === "ogc-tiles"
-                    ? { "settings.dataset_map_layer_group_id": groupChoices }
+                    ? {
+                        "settings.dataset_map_layer_group_id": groupChoices,
+                        ...(gridChoices
+                          ? { "settings.tile_matrix_sets": gridChoices }
+                          : {}),
+                      }
                     : undefined
                 }
                 draft={draft ?? JSON.stringify(settings, null, 2)}
@@ -412,6 +529,7 @@ function WorkspaceSettings({ workspace }: { workspace: string }) {
       description="Switches save immediately. Expand a service to configure it; each form saves independently."
     >
       <div className="divide-y rounded-xl border bg-card">
+        <ProjectionSettingsPanel workspace={workspace} onDirty={onDirty} />
         {protocols.map((protocol) => (
           <ServiceSettings
             key={protocol.id}

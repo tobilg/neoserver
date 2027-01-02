@@ -6,10 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/tobilg/neoserver/internal/crs"
+	"github.com/tobilg/neoserver/internal/tilegrid"
+	"github.com/tobilg/neoserver/internal/workspace"
 )
 
 // TileMatrixSetID constants for supported tile matrix sets.
@@ -27,24 +32,49 @@ var customTileMatrixSets = struct {
 // registry. Definitions are cloned so management requests cannot mutate grids
 // currently used by renderers.
 func ReplaceCustomTileMatrixSets(definitions []*TileMatrixSetDefinition) error {
+	publish, err := PrepareCustomTileMatrixSets(definitions)
+	if err != nil {
+		return err
+	}
+	publish()
+	return nil
+}
+
+// PrepareCustomTileMatrixSets validates and clones the complete registry.
+// Publication performs only the atomic swap, so it cannot fail after commit.
+func PrepareCustomTileMatrixSets(definitions []*TileMatrixSetDefinition) (publish func(), err error) {
 	next := make(map[string]*TileMatrixSetDefinition, len(definitions))
 	for _, definition := range definitions {
-		if err := ValidateTileMatrixSetDefinition(definition); err != nil {
-			return err
+		if definition == nil {
+			return nil, fmt.Errorf("tile matrix set is required")
+		}
+		if next[definition.ID] != nil {
+			return nil, fmt.Errorf("duplicate tile matrix set %q", definition.ID)
 		}
 		if definition.ID == TMSWebMercatorQuad || definition.ID == TMSWorldCRS84Quad {
-			return fmt.Errorf("built-in tile matrix set %q cannot be replaced", definition.ID)
+			return nil, fmt.Errorf("built-in tile matrix set %q cannot be replaced", definition.ID)
 		}
-		copy := cloneTileMatrixSet(definition)
-		if err := setTileMatrixSetCacheDigest(copy); err != nil {
-			return fmt.Errorf("digest tile matrix set %q: %w", copy.ID, err)
+		candidate := *definition
+		if err := NormalizeTileMatrixSet(&candidate); err != nil {
+			// Existing custom grids used a less restrictive profile. Keep them
+			// readable but never guess a safe extent for a maintenance job.
+			if validateLegacy(definition) != nil {
+				return nil, fmt.Errorf("tile matrix set %q: %w", definition.ID, err)
+			}
+			candidate = *cloneTileMatrixSet(definition)
+			candidate.srid = crs.MustParse(candidate.CRS)
+			candidate.grid = nil
+			if err := setTileMatrixSetCacheDigest(&candidate); err != nil {
+				return nil, fmt.Errorf("digest tile matrix set %q: %w", candidate.ID, err)
+			}
 		}
-		next[copy.ID] = copy
+		next[candidate.ID] = &candidate
 	}
-	customTileMatrixSets.Lock()
-	customTileMatrixSets.items = next
-	customTileMatrixSets.Unlock()
-	return nil
+	return func() {
+		customTileMatrixSets.Lock()
+		customTileMatrixSets.items = next
+		customTileMatrixSets.Unlock()
+	}, nil
 }
 
 func setTileMatrixSetCacheDigest(definition *TileMatrixSetDefinition) error {
@@ -73,9 +103,7 @@ func cloneTileMatrixSet(definition *TileMatrixSetDefinition) *TileMatrixSetDefin
 	return &copy
 }
 
-// ValidateTileMatrixSetDefinition validates the bounded custom-grid profile.
-// neoserver currently renders only EPSG:3857 and CRS84 grids.
-func ValidateTileMatrixSetDefinition(definition *TileMatrixSetDefinition) error {
+func validateLegacy(definition *TileMatrixSetDefinition) error {
 	if definition == nil || strings.TrimSpace(definition.ID) == "" {
 		return errorsNew("tile matrix set id is required")
 	}
@@ -140,27 +168,131 @@ const (
 	CRS84CellSize0   = 0.703125
 )
 
-// GetTileMatrixSetDefinition returns the definition for a tile matrix set.
-func GetTileMatrixSetDefinition(id string) (*TileMatrixSetDefinition, error) {
-	var definition *TileMatrixSetDefinition
-	switch id {
-	case TMSWebMercatorQuad:
-		definition = getWebMercatorQuad()
-	case TMSWorldCRS84Quad:
-		definition = getWorldCRS84Quad()
-	default:
-		customTileMatrixSets.RLock()
-		definition = customTileMatrixSets.items[id]
-		customTileMatrixSets.RUnlock()
-		if definition == nil {
-			return nil, fmt.Errorf("unknown tile matrix set: %s", id)
+// NormalizeTileMatrixSet validates a newly submitted definition and writes
+// canonical values only after the entire grid compiles successfully.
+func NormalizeTileMatrixSet(def *TileMatrixSetDefinition) error {
+	if def == nil {
+		return fmt.Errorf("tile matrix set is required")
+	}
+	if def.ID == TMSWebMercatorQuad || def.ID == TMSWorldCRS84Quad {
+		return fmt.Errorf("built-in tile matrix sets are immutable")
+	}
+	d := cloneTileMatrixSet(def)
+	desc, err := crs.Resolve(d.CRS)
+	if err != nil {
+		return fmt.Errorf("crs: %w", err)
+	}
+	if desc.SwapXY || desc.Geographic || desc.MetresPerUnit != 1 {
+		return fmt.Errorf("crs must be a projected east/north CRS in metres")
+	}
+	d.CRS, d.srid = desc.URI, desc.SRID
+	if len(d.OrderedAxes) != 0 && !slices.Equal(d.OrderedAxes, []string{"E", "N"}) && !slices.Equal(d.OrderedAxes, []string{"X", "Y"}) && !slices.Equal(d.OrderedAxes, []string{"Easting", "Northing"}) {
+		return fmt.Errorf("orderedAxes must be east then north")
+	}
+	d.OrderedAxes = []string{"E", "N"}
+	var bounds *[4]float64
+	if box := d.BoundingBox; box != nil {
+		if len(box.LowerCorner) != 2 || len(box.UpperCorner) != 2 {
+			return fmt.Errorf("boundingBox requires two coordinates per corner")
 		}
-		return cloneTileMatrixSet(definition), nil
+		if box.CRS != "" {
+			other, err := crs.Resolve(box.CRS)
+			if err != nil || other.URI != d.CRS {
+				return fmt.Errorf("boundingBox.crs must match crs")
+			}
+		}
+		bounds = &[4]float64{box.LowerCorner[0], box.LowerCorner[1], box.UpperCorner[0], box.UpperCorner[1]}
 	}
-	if err := setTileMatrixSetCacheDigest(definition); err != nil {
-		return nil, fmt.Errorf("digest tile matrix set %q: %w", id, err)
+	d.grid, err = tilegrid.Compile(d.ID, d.TileMatrices, bounds, tilegrid.MaxZoom)
+	if err != nil {
+		return err
 	}
-	return definition, nil
+	b := d.grid.Bounds()
+	d.BoundingBox = &BoundingBox{CRS: d.CRS, LowerCorner: b[:2:2], UpperCorner: b[2:]}
+	for i := range d.TileMatrices {
+		d.TileMatrices[i].CornerOfOrigin = "topLeft"
+	}
+	slices.SortFunc(d.TileMatrices, func(a, b TileMatrix) int {
+		x, _ := strconv.Atoi(a.ID)
+		y, _ := strconv.Atoi(b.ID)
+		return x - y
+	})
+	if err := setTileMatrixSetCacheDigest(d); err != nil {
+		return err
+	}
+	*def = *d
+	return nil
+}
+
+func ValidateTileMatrixSetDefinition(def *TileMatrixSetDefinition) error {
+	if def == nil {
+		return fmt.Errorf("tile matrix set is required")
+	}
+	copy := *def
+	return NormalizeTileMatrixSet(&copy)
+}
+
+var builtins = map[string]*TileMatrixSetDefinition{
+	TMSWebMercatorQuad: compileBuiltin(getWebMercatorQuad(), 3857),
+	TMSWorldCRS84Quad:  compileBuiltin(getWorldCRS84Quad(), 4326),
+}
+
+func compileBuiltin(d *TileMatrixSetDefinition, srid int) *TileMatrixSetDefinition {
+	d.srid = srid
+	if err := setTileMatrixSetCacheDigest(d); err != nil {
+		panic(err)
+	}
+	var err error
+	if srid == 3857 {
+		// Retain the published JSON and digest, but use the exact same world
+		// span as webMercatorTileBBox for half-open seed planning.
+		matrices := slices.Clone(d.TileMatrices)
+		for i := range matrices {
+			matrices[i].CellSize = WebMercatorExtent / float64(matrices[i].MatrixWidth) / 256
+		}
+		d.grid, err = tilegrid.Compile(d.ID, matrices, nil, 24)
+	} else {
+		d.grid, err = tilegrid.CompileCRS84(d.ID, d.TileMatrices, nil, 24)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+// lookupDefinition returns a shared immutable snapshot. Only expose copies
+// of the wire object outside this package.
+func lookupDefinition(id string) (*TileMatrixSetDefinition, error) {
+	if d := builtins[id]; d != nil {
+		return d, nil
+	}
+	customTileMatrixSets.RLock()
+	d := customTileMatrixSets.items[id]
+	customTileMatrixSets.RUnlock()
+	if d == nil {
+		return nil, fmt.Errorf("unknown tile matrix set: %s", id)
+	}
+	return d, nil
+}
+
+func GetTileMatrixSetDefinition(id string) (*TileMatrixSetDefinition, error) {
+	d, err := lookupDefinition(id)
+	if err != nil {
+		return nil, err
+	}
+	return cloneTileMatrixSet(d), nil
+}
+
+// GetTileGrid pins geometry, CRS and digest to one registry generation.
+func GetTileGrid(id string) (*tilegrid.Grid, int, string, error) {
+	d, err := lookupDefinition(id)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if d.grid == nil {
+		return nil, 0, "", fmt.Errorf("legacy tile matrix set %q cannot be seeded safely; validate and save a replacement grid", id)
+	}
+	return d.grid, d.srid, d.cacheDigest, nil
 }
 
 // GetSupportedTileMatrixSets returns all supported tile matrix sets.
@@ -271,17 +403,100 @@ type TileBounds struct {
 	MaxY float64
 }
 
+// GridSnapshot keeps validation, rendering and cache keys on one immutable
+// registry generation even if the global definition changes during a read.
+type GridSnapshot struct{ definition *TileMatrixSetDefinition }
+
+func Snapshot(id string) GridSnapshot {
+	d, _ := lookupDefinition(id)
+	return GridSnapshot{definition: d}
+}
+
+func (g GridSnapshot) resolve(id string) (*TileMatrixSetDefinition, error) {
+	if g.definition == nil {
+		return lookupDefinition(id)
+	}
+	if g.definition.ID != id {
+		return nil, fmt.Errorf("tile matrix set changed")
+	}
+	return g.definition, nil
+}
+
+func (g GridSnapshot) Digest() string {
+	if g.definition == nil {
+		return ""
+	}
+	return g.definition.cacheDigest
+}
+
+func (g GridSnapshot) SRID() int {
+	if g.definition == nil {
+		return 0
+	}
+	return g.definition.srid
+}
+
+func (g GridSnapshot) Allows(r *workspace.PublishedResource) bool {
+	if g.definition == nil || r == nil {
+		return false
+	}
+	if r.Archive != nil {
+		return g.definition.ID == r.Archive.Metadata.Matrix
+	}
+	if !r.ProjectionPlan().AllowsGrid(g.SRID()) {
+		return false
+	}
+	return g.definition.ID == TMSWebMercatorQuad || g.definition.ID == TMSWorldCRS84Quad || g.IntersectsResource(r)
+}
+
+func (g GridSnapshot) Level(z int) (tilegrid.Level, bool) {
+	if g.definition == nil || g.definition.grid == nil {
+		return tilegrid.Level{}, false
+	}
+	return g.definition.grid.Lookup(z)
+}
+
+func (g GridSnapshot) Matrix(z int) (TileMatrix, bool) {
+	if g.definition != nil {
+		if m := matrixForZoom(g.definition, z); m != nil {
+			result := *m
+			result.PointOfOrigin = slices.Clone(m.PointOfOrigin)
+			return result, true
+		}
+	}
+	return TileMatrix{}, false
+}
+
+func (g GridSnapshot) Bounds(z, x, y int) (*TileBounds, error) {
+	if g.definition == nil {
+		return nil, fmt.Errorf("unknown tile matrix set")
+	}
+	return g.definition.bounds(z, x, y)
+}
+
 // TileBBox calculates the bounding box for a tile in the tile matrix set's native CRS.
 func TileBBox(tms string, z, x, y int) (*TileBounds, error) {
+	return Snapshot(tms).Bounds(z, x, y)
+}
+
+func (definition *TileMatrixSetDefinition) bounds(z, x, y int) (*TileBounds, error) {
+	tms := definition.ID
 	switch tms {
 	case TMSWebMercatorQuad:
 		return webMercatorTileBBox(z, x, y), nil
 	case TMSWorldCRS84Quad:
 		return worldCRS84TileBBox(z, x, y), nil
 	default:
-		definition, err := GetTileMatrixSetDefinition(tms)
-		if err != nil {
-			return nil, err
+		if definition.grid != nil {
+			level, ok := definition.grid.Lookup(z)
+			if !ok {
+				return nil, fmt.Errorf("unknown tile matrix %d for %s", z, tms)
+			}
+			b, err := level.TileBounds(x, y)
+			if err != nil {
+				return nil, err
+			}
+			return &TileBounds{b[0], b[1], b[2], b[3]}, nil
 		}
 		matrix := matrixForZoom(definition, z)
 		if matrix == nil {
@@ -303,21 +518,25 @@ func TileBBoxWGS84(tms string, z, x, y int) (*TileBounds, error) {
 	case TMSWorldCRS84Quad:
 		return worldCRS84TileBBox(z, x, y), nil // Already in WGS84
 	default:
-		definition, err := GetTileMatrixSetDefinition(tms)
+		definition, err := lookupDefinition(tms)
 		if err != nil {
 			return nil, err
 		}
-		if definition.CRS == CRS4326URI {
-			return TileBBox(tms, z, x, y)
+		bounds, err := definition.bounds(z, x, y)
+		if err != nil {
+			return nil, err
 		}
-		if definition.CRS == CRS3857URI {
-			bounds, boundsErr := TileBBox(tms, z, x, y)
-			if boundsErr != nil {
-				return nil, boundsErr
-			}
+		if definition.srid == 4326 {
+			return bounds, nil
+		}
+		if definition.srid == 3857 {
 			return mercatorBoundsToWGS84(bounds), nil
 		}
-		return nil, fmt.Errorf("tile matrix set %s cannot be transformed to WGS84", tms)
+		b, err := crs.TransformBounds([4]float64{bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY}, definition.srid, 4326)
+		if err != nil {
+			return nil, err
+		}
+		return &TileBounds{b[0], b[1], b[2], b[3]}, nil
 	}
 }
 
@@ -398,6 +617,15 @@ func worldCRS84TileBBox(z, x, y int) *TileBounds {
 
 // ValidateTileCoords validates that tile coordinates are within valid range.
 func ValidateTileCoords(tms string, z, x, y int) error {
+	return Snapshot(tms).Validate(z, x, y)
+}
+
+func (g GridSnapshot) Validate(z, x, y int) error {
+	definition := g.definition
+	if definition == nil {
+		return fmt.Errorf("unknown tile matrix set")
+	}
+	tms := definition.ID
 	if z < 0 || z > 24 {
 		return fmt.Errorf("zoom level %d out of range [0, 24]", z)
 	}
@@ -421,10 +649,6 @@ func ValidateTileCoords(tms string, z, x, y int) error {
 			return fmt.Errorf("y coordinate %d out of range [0, %d)", y, maxY)
 		}
 	default:
-		definition, err := GetTileMatrixSetDefinition(tms)
-		if err != nil {
-			return err
-		}
 		matrix := matrixForZoom(definition, z)
 		if matrix == nil {
 			return fmt.Errorf("tile matrix %d does not exist in %s", z, tms)
@@ -439,16 +663,9 @@ func ValidateTileCoords(tms string, z, x, y int) error {
 
 // GetTMSSRID returns the SRID for a tile matrix set.
 func GetTMSSRID(tms string) int {
-	switch tms {
-	case TMSWebMercatorQuad:
-		return 3857
-	case TMSWorldCRS84Quad:
-		return 4326
-	default:
-		definition, err := GetTileMatrixSetDefinition(tms)
-		if err == nil && definition.CRS == CRS3857URI {
-			return 3857
-		}
-		return 4326
+	d, err := lookupDefinition(tms)
+	if err != nil {
+		return 0
 	}
+	return d.srid
 }

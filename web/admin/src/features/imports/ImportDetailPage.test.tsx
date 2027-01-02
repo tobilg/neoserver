@@ -101,6 +101,42 @@ describe("ImportDetailPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("requires a deliberate override for conflicting source coordinates", async () => {
+    serve({
+      ...job,
+      status: "failed",
+      phase: "transform",
+      discovery: { layers: [{ name: "roads", srid: 4326 }] },
+      plan: {
+        service_name: "dataset",
+        layers: [
+          {
+            source_layer: "roads",
+            public_id: "roads",
+            enabled: true,
+            public: false,
+            source_srid: 3857,
+            target_srid: 3857,
+            fields: [],
+          },
+        ],
+      },
+    });
+    renderPage();
+    expect(await screen.findByText(/Detected EPSG:4326/)).toBeVisible();
+    const submit = screen.getByRole("button", { name: "Validate plan" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    expect(
+      await screen.findByText(/requires confirmation to override EPSG:4326/),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: "Override the detected CRS for roads",
+      }),
+    );
+    expect(screen.queryByText(/requires confirmation/)).toBeNull();
+  });
   for (const status of ["ready_to_publish", "failed"]) {
     it(`allows correcting a plan when ${status}`, async () => {
       serve({

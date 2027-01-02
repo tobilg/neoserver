@@ -1,3 +1,5 @@
+import { invalidateProjections } from "@/features/projections/invalidate";
+import { ProjectionPicker } from "@/features/projections/ProjectionPicker";
 import { datasourceCapabilities } from "@/lib/datasource-capabilities";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -9,7 +11,11 @@ import {
   useListLayers,
 } from "@/api/generated/layers/layers";
 import { discoverLayers } from "@/api/generated/services/services";
-import type { CreateLayerBody, Service } from "@/api/generated/models";
+import type {
+  CreateLayerBody,
+  Service,
+  DiscoveredLayer,
+} from "@/api/generated/models";
 import { StatusChip } from "@/components/StatusChip";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -46,16 +52,6 @@ const storeTypeLabels: Record<string, string> = {
   geoparquet: "GeoParquet",
   vectorfile: "Vector file",
 };
-
-interface DiscoveredLayer {
-  name: string;
-  schema?: string;
-  title?: string;
-  description?: string;
-  geometry_column?: string;
-  geometry_type?: string;
-  srid?: number;
-}
 
 interface PublishFailure {
   source: string;
@@ -137,7 +133,7 @@ export function LayerDiscoveryDialog({
   const [succeeded, setSucceeded] = useState<Set<string>>(new Set());
   const [failures, setFailures] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<
-    Record<string, { public_id: string; title: string }>
+    Record<string, { public_id: string; title: string; target_crs?: string }>
   >({});
   const [search, setSearch] = useState("");
   const [showPublished, setShowPublished] = useState(false);
@@ -299,6 +295,8 @@ export function LayerDiscoveryDialog({
       });
       assertOperation(input.token, input.generation);
       await onPublished?.();
+      if (input.layers.some(({ body }) => body.target_crs))
+        await invalidateProjections(client, workspace);
       await client.invalidateQueries({
         queryKey: getGetWorkspaceSummaryQueryKey(input.workspace),
       });
@@ -332,6 +330,18 @@ export function LayerDiscoveryDialog({
     });
   }
 
+  function setTargets(sources: string[], target: string) {
+    setEdited(true);
+    setDrafts((current) => ({
+      ...current,
+      ...Object.fromEntries(
+        sources.map((source) => [
+          source,
+          { ...current[source], target_crs: target || undefined },
+        ]),
+      ),
+    }));
+  }
   function startPublish() {
     if (
       operation.current ||
@@ -355,6 +365,7 @@ export function LayerDiscoveryDialog({
           enabled: true,
           public: false,
           crs_default: layer.srid || undefined,
+          target_crs: drafts[source].target_crs,
         } as CreateLayerBody,
       };
     });
@@ -445,6 +456,9 @@ export function LayerDiscoveryDialog({
     (published.data?.layers ?? []).map((layer) => layer.public_id),
   );
   const seenIDs = new Map<string, string>();
+  const missingSource = new Set(
+    (discoveredLayers ?? []).filter((layer) => !layer.srid).map(sourceName),
+  );
   for (const source of selected) {
     const id = drafts[source]?.public_id ?? "";
     if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(id))
@@ -457,6 +471,9 @@ export function LayerDiscoveryDialog({
       validationErrors[source] = "Public IDs must be unique.";
       validationErrors[seenIDs.get(id)!] = "Public IDs must be unique.";
     }
+    if (drafts[source]?.target_crs && missingSource.has(source))
+      validationErrors[source] =
+        "Set a source CRS in the store or choose Inherit before publishing.";
     seenIDs.set(id, source);
   }
   const selectableSources = (discoveredLayers ?? [])
@@ -624,6 +641,25 @@ export function LayerDiscoveryDialog({
                     }}
                   />
                 </div>
+                {selected.length > 1 && (
+                  <div className="px-3 pb-3">
+                    <ProjectionPicker
+                      add
+                      label="Apply projection to selected"
+                      workspace={workspace}
+                      disabled={busy}
+                      onChange={(target) => setTargets(selected, target)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => setTargets(selected, "")}
+                    >
+                      Reset selected to inherit
+                    </Button>
+                  </div>
+                )}
                 {newCount === 0 && !showPublished && (
                   <div role="status" className="space-y-2 px-3 pb-4 text-sm">
                     <p className="font-medium">
@@ -680,6 +716,7 @@ export function LayerDiscoveryDialog({
                           <span className="text-xs text-muted-foreground">
                             {layer.geometry_type || "geometry"} · EPSG:
                             {layer.srid || "unknown"}
+                            {layer.crs_origin && " · " + layer.crs_origin}
                           </span>
                           {failure && (
                             <span className="mt-1 block text-xs text-destructive">
@@ -726,6 +763,25 @@ export function LayerDiscoveryDialog({
                                 }));
                               }}
                             />
+                            {selected.includes(source) && (
+                              <>
+                                <p className="text-xs">
+                                  Source CRS{" "}
+                                  {layer.srid
+                                    ? "EPSG:" + layer.srid
+                                    : "unknown"}
+                                </p>
+                                <ProjectionPicker
+                                  workspace={workspace}
+                                  source={layer.srid || 0}
+                                  disabled={busy}
+                                  value={drafts[source]?.target_crs}
+                                  onChange={(target) =>
+                                    setTargets([source], target)
+                                  }
+                                />
+                              </>
+                            )}
                           </div>
                         )}
                         {alreadyPublished && <StatusChip value="published" />}

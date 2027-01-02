@@ -10,15 +10,18 @@ import (
 
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/datasource/tilearchive"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/sld"
 	"github.com/tobilg/neoserver/internal/store"
 )
 
 // Workspace represents a runtime workspace with its services and layers.
 type Workspace struct {
-	ID          string
-	Name        string
-	Description string
+	gridGate           gridGate // only used on the live registry entry
+	projectionSettings projection.Settings
+	ID                 string
+	Name               string
+	Description        string
 	// TileRevision changes whenever workspace-wide tile rendering settings
 	// change, making durable identities safe across configuration updates.
 	TileRevision         int64
@@ -80,6 +83,11 @@ type Service struct {
 
 // Coverage represents a published raster coverage.
 type Coverage struct {
+	mapMetadata  *MapMetadata
+	coverageInfo *publishedCoverageInfo
+	Projection   *projection.Plan
+	TargetCRS    string
+
 	ID                   string
 	SourceCoverage       string
 	PublicID             string
@@ -194,6 +202,10 @@ type Dimension struct {
 
 // Layer represents a published feature type from a service.
 type Layer struct {
+	mapMetadata *MapMetadata
+	Projection  *projection.Plan
+	TargetCRS   string
+
 	ID            string
 	SourceLayer   string // actual table/layer name in the data source
 	PublicID      string // public identifier for URLs
@@ -230,6 +242,9 @@ const (
 )
 
 type LayerGroup struct {
+	mapMetadata *MapMetadata
+	Projection  *projection.Plan
+
 	ID, PublicID, Title, Description string
 	Enabled, Public                  bool
 	AllowedRoles                     []string

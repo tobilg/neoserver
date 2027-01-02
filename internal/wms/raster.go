@@ -19,7 +19,7 @@ func (h *workspaceHandler) renderCoverageLayer(ctx context.Context, mapRenderer 
 	if coverage == nil || !ok {
 		return fmt.Errorf("coverage source does not support portrayal")
 	}
-	info, err := service.CoverageSource.GetCoverageInfo(ctx, coverage.SourceCoverage)
+	info, err := coverage.Info(ctx, service.CoverageSource)
 	if err != nil {
 		return err
 	}

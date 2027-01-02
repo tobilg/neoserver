@@ -19,6 +19,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/tobilg/neoserver/internal/conf"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
+	"github.com/tobilg/neoserver/internal/datasource/rastergrid"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
@@ -660,7 +661,11 @@ func compatibleGranule(reference, item *Granule) error {
 	if reference == nil || item == nil {
 		return nil
 	}
-	if reference.SRID != item.SRID || reference.BandCount != item.BandCount || reference.DataType != item.DataType {
+	if !rastergrid.AlignedAxis(reference.BBox[0], reference.ResolutionX, item.BBox[0], item.ResolutionX) ||
+		!rastergrid.AlignedAxis(reference.BBox[1], reference.ResolutionY, item.BBox[1], item.ResolutionY) {
+		return errors.New("granule does not align with the mosaic pixel grid")
+	}
+	if reference.CRS != item.CRS || reference.SRID != item.SRID || reference.BandCount != item.BandCount || reference.DataType != item.DataType {
 		return fmt.Errorf("granule %s is incompatible with the mosaic CRS/band schema", item.SourceURI)
 	}
 	return nil

@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ func SetMaxRenderGranules(value int) {
 type granule struct {
 	store.RasterMosaicGranule
 	resolved string
+	bounds   [4]float64
 	lease    *pathpolicy.Lease // pins a cached HTTPS download
 }
 
@@ -143,13 +145,25 @@ func NewFromService(service *store.Service) (datasource.DataSource, error) {
 		if strings.HasPrefix(strings.ToLower(resolved), "s3://") {
 			resolved = "/vsis3/" + strings.TrimPrefix(resolved, "s3://")
 		}
-		result.granules = append(result.granules, granule{RasterMosaicGranule: item, resolved: resolved, lease: lease})
+		// BuildVRT may silently skip incompatible granules. Validate them
+		// individually and retain native footprints for spatial selection.
+		info, err := inspectGranule(resolved, result.info)
+		if err != nil {
+			lease.Release()
+			result.Close()
+			return nil, err
+		}
+		if result.info == nil {
+			result.info = info
+		}
+		result.granules = append(result.granules, granule{RasterMosaicGranule: item, resolved: resolved, lease: lease, bounds: info.Envelope})
 	}
 	sort.SliceStable(result.granules, func(i, j int) bool { return result.granules[i].Priority < result.granules[j].Priority })
 	paths := result.paths(result.granules)
 	name := "/vsimem/neoserver-mosaic-" + uuid.NewString() + ".vrt"
 	dataset, err := godal.BuildVRT(name, paths, nil)
 	if err != nil {
+		result.Close()
 		return nil, fmt.Errorf("build raster mosaic: %w", err)
 	}
 	result.all, result.allName = dataset, name
@@ -225,14 +239,10 @@ func (d *DataSource) ExecuteCoverage(_ context.Context, source string, query dat
 			elevationValue = value
 		}
 	}
-	selected, err := d.selectGranules(timeValue, elevationValue, query.MaxSourceGranules)
-	if err != nil {
-		return nil, err
-	}
-	grid, err := d.renderGranules(selected, datasource.CoverageRenderRequest{
+	grid, err := d.renderGranules(datasource.CoverageRenderRequest{
 		TargetCRS: query.TargetGrid.CRS, BBox: query.TargetGrid.BBox, Width: query.TargetGrid.Width, Height: query.TargetGrid.Height,
 		Bands: query.TargetGrid.Bands, Resampling: query.TargetGrid.Resampling, Time: timeValue, Elevation: elevationValue,
-	})
+	}, query.MaxSourceGranules)
 	if err != nil {
 		return nil, err
 	}
@@ -300,12 +310,27 @@ func mosaicAxisValue(value datasource.CoverageAxisValue) string {
 	return value.Text
 }
 
-func (d *DataSource) withDataset(request datasource.CoverageRenderRequest, fn func(*godal.Dataset) error) error {
-	selected, err := d.selectGranules(request.Time, request.Elevation, int(defaultMaxRenderGranules.Load()))
+func inspectGranule(path string, ref *datasource.CoverageInfo) (*datasource.CoverageInfo, error) {
+	ds, err := godal.Open(path, godal.RasterOnly(), godal.Drivers("GTiff"))
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("open mosaic GeoTIFF: %w", err)
 	}
-	return d.withGranules(selected, fn)
+	defer ds.Close()
+	info, err := datasetInfo(ds)
+	if err != nil || ref == nil {
+		return info, err
+	}
+	if info.CRS != ref.CRS || len(info.Bands) != len(ref.Bands) ||
+		!rastergrid.AlignedAxis(ref.OriginX, ref.ResolutionX, info.OriginX, info.ResolutionX) ||
+		!rastergrid.AlignedAxis(ref.OriginY, ref.ResolutionY, info.OriginY, info.ResolutionY) {
+		return nil, errors.New("mosaic granule differs in CRS, pixel grid or band count")
+	}
+	for i, b := range info.Bands {
+		if b.DataType != ref.Bands[i].DataType || !slices.Equal(b.NilValues, ref.Bands[i].NilValues) {
+			return nil, errors.New("mosaic granule differs in band type or nodata")
+		}
+	}
+	return info, nil
 }
 
 func (d *DataSource) withGranules(selected []granule, fn func(*godal.Dataset) error) error {
@@ -328,14 +353,26 @@ func (d *DataSource) RenderCoverage(_ context.Context, source string, request da
 	if source != "mosaic" {
 		return nil, fmt.Errorf("coverage %q not found", source)
 	}
-	err = d.withDataset(request, func(dataset *godal.Dataset) error {
-		result, err = rastergrid.WarpDataset(dataset, request, d.info.Bands)
-		return err
-	})
-	return result, err
+	return d.renderGranules(request, int(defaultMaxRenderGranules.Load()))
 }
 
-func (d *DataSource) renderGranules(selected []granule, request datasource.CoverageRenderRequest) (result *datasource.CoverageRenderGrid, err error) {
+func (d *DataSource) renderGranules(request datasource.CoverageRenderRequest, maximum int) (result *datasource.CoverageRenderGrid, err error) {
+	if request.Width < 1 || request.Height < 1 {
+		return nil, errors.New("invalid raster grid")
+	}
+	selected, err := d.selectGranules(request, maximum)
+	if err != nil {
+		return nil, err
+	}
+	if len(selected) == 0 {
+		bands := request.Bands
+		if len(bands) == 0 {
+			for i := range d.info.Bands {
+				bands = append(bands, i+1)
+			}
+		}
+		return rastergrid.EmptyGrid(request, bands, d.info.Bands), nil
+	}
 	err = d.withGranules(selected, func(dataset *godal.Dataset) error {
 		result, err = rastergrid.WarpDataset(dataset, request, d.info.Bands)
 		return err
@@ -389,7 +426,8 @@ func (d *DataSource) ReadCoverage(_ context.Context, source string, window datas
 	return result, nil
 }
 
-func (d *DataSource) selectGranules(timeValue, elevationValue string, maximum int) ([]granule, error) {
+func (d *DataSource) selectGranules(request datasource.CoverageRenderRequest, maximum int) ([]granule, error) {
+	timeValue, elevationValue := request.Time, request.Elevation
 	selected := d.granules
 	if timeValue != "" {
 		matches := make(map[int]bool)
@@ -453,6 +491,25 @@ func (d *DataSource) selectGranules(timeValue, elevationValue string, maximum in
 	if len(selected) == 0 {
 		return nil, fmt.Errorf("no mosaic granule matches the requested dimensions")
 	}
+	// Apply dimensions first so "current" remains the latest time in
+	// the catalog, even if it has no data at this location.
+	bounds, err := rastergrid.TransformBBox(request.BBox, request.TargetCRS, d.info.CRS)
+	if err != nil {
+		return nil, err
+	}
+	padX, padY := 0.0, 0.0
+	if request.Resampling != "" && request.Resampling != "nearest" {
+		padX = 2 * math.Abs(d.info.ResolutionX)
+		padY = 2 * math.Abs(d.info.ResolutionY)
+	}
+	spatial := make([]granule, 0, len(selected))
+	for _, item := range selected {
+		b := item.bounds
+		if b[2] > bounds[0]-padX && b[0] < bounds[2]+padX && b[3] > bounds[1]-padY && b[1] < bounds[3]+padY {
+			spatial = append(spatial, item)
+		}
+	}
+	selected = spatial
 	if maximum > 0 && len(selected) > maximum {
 		return nil, fmt.Errorf("mosaic selection contains %d granules; limit is %d", len(selected), maximum)
 	}

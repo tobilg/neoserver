@@ -59,7 +59,7 @@ export function ConnectionExamples({
     selected.store.enabled === true;
   const examples = selected
     ? connectionExamples(
-        featureURL(root, selected.public_id),
+        featureURL(root, selected.public_id, selected.projection),
         root,
         selected.public_id,
       )

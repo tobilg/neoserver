@@ -115,6 +115,10 @@ func (h *workspaceHandler) serveArchive(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, 503, "ServiceUnavailable", "archive unavailable")
 		return true
 	}
+	if route != "collection" && route != "tilejson" && pathParam(r, "tileMatrix") != "" {
+		h.archivePayload(w, r, ws, res, m, kind)
+		return true
+	}
 	base := h.workspaceBaseURL(r, ws.Name)
 	if route == "collection" {
 		writeJSON(w, 200, archiveCollection(base, a))
@@ -134,10 +138,6 @@ func (h *workspaceHandler) serveArchive(w http.ResponseWriter, r *http.Request, 
 			doc.VectorLayers = append(doc.VectorLayers, v)
 		}
 		writeJSON(w, 200, doc)
-		return true
-	}
-	if pathParam(r, "tileMatrix") != "" {
-		h.archivePayload(w, r, ws, res, m, kind)
 		return true
 	}
 	list := base + "/collections/" + urlPathEscape(id) + "/" + path

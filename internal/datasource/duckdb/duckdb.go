@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	_ "github.com/duckdb/duckdb-go/v2"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/datasource/duckdbsqlview"
 	"github.com/tobilg/neoserver/internal/datasource/pathpolicy"
@@ -274,14 +275,17 @@ func (ds *DataSource) DiscoverLayers(ctx context.Context) ([]*datasource.Discove
 	// Build result
 	var layers []*datasource.DiscoveredLayer
 	for _, gt := range geomTables {
-		gt.srid = ds.getSRID(ctx, gt.tableName, gt.geomCol)
+		srid, origin := ds.getSRID(ctx, gt.tableName, gt.geomCol)
+		if srid == 0 && gt.srid > 0 {
+			srid, origin = gt.srid, "metadata"
+		}
 		layers = append(layers, &datasource.DiscoveredLayer{
 			Name:           gt.tableName,
 			Title:          gt.tableName,
 			GeometryColumn: gt.geomCol,
 			GeometryType:   gt.geomType,
-			SRID:           gt.srid,
-			IDColumn:       idCols[gt.tableName],
+			SRID:           srid, CRSOrigin: origin,
+			IDColumn: idCols[gt.tableName],
 		})
 	}
 
@@ -369,15 +373,15 @@ func (ds *DataSource) discoverLayersAlternative(ctx context.Context) ([]*datasou
 			idCol = primary
 		}
 		// Native CRS is metadata, never inferred from coordinate values.
-		srid := ds.getSRID(ctx, tableName, geomCol)
+		srid, origin := ds.getSRID(ctx, tableName, geomCol)
 
 		layers = append(layers, &datasource.DiscoveredLayer{
 			Name:           tableName,
 			Title:          tableName,
 			GeometryColumn: geomCol,
 			GeometryType:   "GEOMETRY",
-			SRID:           srid,
-			IDColumn:       idCol,
+			SRID:           srid, CRSOrigin: origin,
+			IDColumn: idCol,
 		})
 	}
 
@@ -424,35 +428,31 @@ func (ds *DataSource) findGeometryColumn(ctx context.Context, tableName string) 
 	if geometryColumn == "" {
 		return "", "", 0
 	}
-	return geometryColumn, "GEOMETRY", ds.getSRID(ctx, tableName, geometryColumn)
+	srid, _ := ds.getSRID(ctx, tableName, geometryColumn)
+	return geometryColumn, "GEOMETRY", srid
 }
 
 // getSRID tries to determine the SRID of a geometry column
-func (ds *DataSource) getSRID(ctx context.Context, tableName, geomCol string) int {
+func (ds *DataSource) getSRID(ctx context.Context, tableName, geomCol string) (int, string) {
 	var persisted int
 	if err := ds.db.QueryRowContext(ctx, `SELECT srid FROM __neoserver.layers WHERE name = ?`, tableName).Scan(&persisted); err == nil && persisted > 0 {
-		return persisted
+		return persisted, "managed"
 	}
 	if srid := ds.layerSRIDs[tableName]; srid > 0 {
-		return srid
+		return srid, "override"
 	}
 	if ds.srid > 0 {
-		return ds.srid
+		return ds.srid, "override"
 	}
 	// ST_CRS reads the logical geometry type, even for an empty table.
 	query := fmt.Sprintf(`SELECT ST_CRS((SELECT %s FROM %s LIMIT 1))`, sqlutil.QuoteIdent(geomCol), sqlutil.QuoteIdent(tableName))
-	var crs sql.NullString
-	if err := ds.db.QueryRowContext(ctx, query).Scan(&crs); err != nil {
-		return 0
+	var value sql.NullString
+	if err := ds.db.QueryRowContext(ctx, query).Scan(&value); err == nil {
+		if id := crs.MustParse(value.String); id != 0 {
+			return id, "metadata"
+		}
 	}
-	if strings.EqualFold(crs.String, "OGC:CRS84") {
-		return 4326
-	}
-	if strings.HasPrefix(strings.ToUpper(crs.String), "EPSG:") {
-		srid, _ := strconv.Atoi(crs.String[5:])
-		return srid
-	}
-	return 0
+	return 0, "unknown"
 }
 
 func (ds *DataSource) primaryKey(ctx context.Context, tableName string) string {
@@ -607,6 +607,9 @@ func (ds *DataSource) QueryByID(ctx context.Context, layer, featureID string, ou
 		return nil, false, fmt.Errorf("layer %s has no ID column", layer)
 	}
 
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return nil, false, err
+	}
 	query := ds.buildFeatureByIDSQL(info, outputSRID)
 	arg, err := parseFeatureID(info.PGTypes[info.IDColumn], featureID)
 	if err != nil {
@@ -686,6 +689,9 @@ func (ds *DataSource) QueryWKBStream(ctx context.Context, layer string, params d
 
 // buildWKBSQL builds a SQL query that returns WKB geometry and properties JSON.
 func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	table := sqlutil.QuoteIdent(info.Name)
 	geom := sqlutil.QuoteIdent(info.GeometryColumn)
@@ -721,7 +727,10 @@ func (ds *DataSource) buildWKBSQL(info *datasource.LayerInfo, p datasource.Query
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -922,6 +931,9 @@ func (ds *DataSource) getProperties(ctx context.Context, tableName, geomCol stri
 }
 
 func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := datasource.RequireSourceCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	p.SortBy = datasource.StableSort(p.SortBy, info.IDColumn)
 	table := sqlutil.QuoteIdent(info.Name)
@@ -963,7 +975,10 @@ func (ds *DataSource) buildListSQL(info *datasource.LayerInfo, p datasource.Quer
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg
@@ -1053,6 +1068,9 @@ func (ds *DataSource) buildFeatureByIDSQL(info *datasource.LayerInfo, outSRID in
 }
 
 func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, p datasource.QueryParams) (string, []any, error) {
+	if err := p.ValidateCountCRS(info.SRID); err != nil {
+		return "", nil, err
+	}
 	p = p.WithDateTimeFilter()
 	table := sqlutil.QuoteIdent(info.Name)
 	geom := sqlutil.QuoteIdent(info.GeometryColumn)
@@ -1062,7 +1080,10 @@ func (ds *DataSource) buildCountSQL(info *datasource.LayerInfo, p datasource.Que
 	argPos := 1
 
 	if p.BBox != nil {
-		predicate, bboxArgs, nextArg := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		predicate, bboxArgs, nextArg, err := datasource.DuckDBBBoxPredicate("t."+geom, info.SRID, p.BBoxSRID, argPos, p.BBox)
+		if err != nil {
+			return "", nil, err
+		}
 		whereParts = append(whereParts, predicate)
 		args = append(args, bboxArgs...)
 		argPos = nextArg

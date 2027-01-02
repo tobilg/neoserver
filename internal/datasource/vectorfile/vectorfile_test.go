@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/duckdb/duckdb-go/v2"
@@ -20,6 +22,42 @@ import (
 func TestMain(m *testing.M) {
 	pathpolicy.Configure([]string{"**"})
 	os.Exit(m.Run())
+}
+
+// Separate the cost of reading and reprojecting a page from HTTP routing,
+// workspace snapshots and caching. All outputs read the same 100 points.
+func BenchmarkProjectionPage(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "points.geojson")
+	features := make([]string, 100)
+	for i := range features {
+		features[i] = fmt.Sprintf(`{"type":"Feature","properties":{"id":%d},"geometry":{"type":"Point","coordinates":[%f,%f]}}`,
+			i+1, 8.55+float64(i%10)/10, 44.55+float64(i/10)/10)
+	}
+	data := `{"type":"FeatureCollection","features":[` + strings.Join(features, ",") + `]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		b.Fatal(err)
+	}
+	ds, err := New("bench", Config{Path: path})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ds.Close()
+	for _, srid := range []int{4326, 3857, 7791} {
+		b.Run(fmt.Sprintf("EPSG%d", srid), func(b *testing.B) {
+			params := datasource.QueryParams{Limit: len(features), OutputSRID: srid}
+			query := func() {
+				page, err := ds.Query(b.Context(), "points", params)
+				if err != nil || len(page) != len(features) {
+					b.Fatalf("page size %d, error %v", len(page), err)
+				}
+			}
+			query()
+			b.ReportAllocs()
+			for b.Loop() {
+				query()
+			}
+		})
+	}
 }
 
 // createTestShapefile creates a test Shapefile with sample data
@@ -335,7 +373,7 @@ func TestQueryShapefile(t *testing.T) {
 	shpPath, cleanup := createTestShapefile(t)
 	defer cleanup()
 
-	ds, err := New("test", Config{Path: shpPath})
+	ds, err := New("test", Config{Path: shpPath, SRID: 4326})
 	if err != nil {
 		t.Fatalf("failed to create datasource: %v", err)
 	}
@@ -386,7 +424,7 @@ func TestQueryWithLimit(t *testing.T) {
 	shpPath, cleanup := createTestShapefile(t)
 	defer cleanup()
 
-	ds, err := New("test", Config{Path: shpPath})
+	ds, err := New("test", Config{Path: shpPath, SRID: 4326})
 	if err != nil {
 		t.Fatalf("failed to create datasource: %v", err)
 	}
@@ -413,7 +451,7 @@ func TestQueryWithOffset(t *testing.T) {
 	shpPath, cleanup := createTestShapefile(t)
 	defer cleanup()
 
-	ds, err := New("test", Config{Path: shpPath})
+	ds, err := New("test", Config{Path: shpPath, SRID: 4326})
 	if err != nil {
 		t.Fatalf("failed to create datasource: %v", err)
 	}
@@ -441,7 +479,7 @@ func TestQueryByID(t *testing.T) {
 	shpPath, cleanup := createTestShapefile(t)
 	defer cleanup()
 
-	ds, err := New("test", Config{Path: shpPath})
+	ds, err := New("test", Config{Path: shpPath, SRID: 4326})
 	if err != nil {
 		t.Fatalf("failed to create datasource: %v", err)
 	}
@@ -483,7 +521,7 @@ func TestQueryByIDNotFound(t *testing.T) {
 	shpPath, cleanup := createTestShapefile(t)
 	defer cleanup()
 
-	ds, err := New("test", Config{Path: shpPath})
+	ds, err := New("test", Config{Path: shpPath, SRID: 4326})
 	if err != nil {
 		t.Fatalf("failed to create datasource: %v", err)
 	}

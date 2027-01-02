@@ -2,6 +2,7 @@ package wfs
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -175,8 +176,8 @@ func parseBBox(bboxStr string) (*query.BBox, int, error) {
 	values := make([]float64, 4)
 	for i := 0; i < 4; i++ {
 		v, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
-		if err != nil {
-			return nil, 0, fmt.Errorf("invalid BBOX value %s: %w", parts[i], err)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, 0, fmt.Errorf("invalid BBOX value %s", parts[i])
 		}
 		values[i] = v
 	}

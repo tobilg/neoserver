@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/tobilg/neoserver/internal/cache"
 	"github.com/tobilg/neoserver/internal/conf"
 	claim "github.com/tobilg/neoserver/internal/conformance"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/identity"
 	"github.com/tobilg/neoserver/internal/sld"
@@ -256,7 +258,9 @@ func (h *workspaceHandler) tileMatrixSets(w http.ResponseWriter, r *http.Request
 	}
 
 	base := h.workspaceBaseURL(r, ws.Name)
-	items := GetSupportedTileMatrixSets()
+	items := slices.DeleteFunc(GetSupportedTileMatrixSets(), func(item TileMatrixSetItem) bool {
+		return !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, item.ID)
+	})
 
 	// Add links
 	for i := range items {
@@ -285,7 +289,7 @@ func (h *workspaceHandler) tileMatrixSet(w http.ResponseWriter, r *http.Request)
 
 	tmsID := pathParam(r, "tileMatrixSetId")
 	tms, err := GetTileMatrixSetDefinition(tmsID)
-	if err != nil {
+	if err != nil || !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, tmsID) {
 		writeErr(w, http.StatusNotFound, "NotFound", fmt.Sprintf("TileMatrixSet not found: %s", tmsID))
 		return
 	}
@@ -307,31 +311,10 @@ func (h *workspaceHandler) collections(w http.ResponseWriter, r *http.Request) {
 	base := h.workspaceBaseURL(r, ws.Name)
 	var cols []Collection
 
-	for _, layer := range ws.VisibleLayers(workspaceRole(r, ws.ID)) {
-		if !layer.Enabled {
-			continue
+	for _, resource := range ws.VisibleResources(workspaceRole(r, ws.ID)) {
+		if hasGrid(ws, resource) {
+			cols = append(cols, describeCollection(ws, resource, base))
 		}
-		cols = append(cols, Collection{
-			ID:          layer.PublicID,
-			Title:       layer.Title,
-			Description: layer.Description,
-			Links: []Link{
-				{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(layer.PublicID)), Rel: "self", Type: MediaTypeJSON},
-				{Href: fmt.Sprintf("%s/collections/%s/tiles", base, urlPathEscape(layer.PublicID)), Rel: "http://www.opengis.net/def/rel/ogc/1.0/tilesets-vector", Type: MediaTypeJSON, Title: "Vector tilesets"},
-				{Href: fmt.Sprintf("%s/collections/%s/map/tiles", base, urlPathEscape(layer.PublicID)), Rel: "http://www.opengis.net/def/rel/ogc/1.0/tilesets-map", Type: MediaTypeJSON, Title: "Map tilesets"},
-			},
-		})
-	}
-	for _, coverage := range ws.VisibleCoverages(workspaceRole(r, ws.ID)) {
-		resource := ws.GetResource(coverage.PublicID)
-		if resource == nil || resource.Kind != workspace.ResourceCoverage {
-			continue
-		}
-		links := []Link{{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(coverage.PublicID)), Rel: "self", Type: MediaTypeJSON}}
-		if ws.Settings.OGCTilesAPI.Settings.MapTiles.Enabled {
-			links = append(links, Link{Href: fmt.Sprintf("%s/collections/%s/map/tiles", base, urlPathEscape(coverage.PublicID)), Rel: "http://www.opengis.net/def/rel/ogc/1.0/tilesets-map", Type: MediaTypeJSON, Title: "Map tilesets"}, Link{Href: fmt.Sprintf("%s/collections/%s/tilejson.json", base, urlPathEscape(coverage.PublicID)), Rel: "describedby", Type: MediaTypeJSON, Title: "Map TileJSON metadata"})
-		}
-		cols = append(cols, Collection{ID: coverage.PublicID, Title: coverage.Title, Description: coverage.Description, Links: links})
 	}
 
 	for _, res := range ws.VisibleArchives(workspaceRole(r, ws.ID)) {
@@ -370,8 +353,16 @@ func (h *workspaceHandler) collection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !hasGrid(ws, resource) {
+		writeErr(w, 404, "NotFound", "no compatible tile matrix set")
+		return
+	}
+	writeJSON(w, http.StatusOK, describeCollection(ws, resource, h.workspaceBaseURL(r, ws.Name)))
+}
+
+func describeCollection(ws *workspace.Workspace, resource *workspace.PublishedResource, base string) Collection {
 	publicID, title, description := resourceMetadata(resource)
-	base := h.workspaceBaseURL(r, ws.Name)
+
 	links := []Link{{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(publicID)), Rel: "self", Type: MediaTypeJSON}}
 	if resource.Kind == workspace.ResourceFeature && ws.Settings.OGCTilesAPI.Settings.VectorTiles.Enabled {
 		links = append(links,
@@ -391,7 +382,34 @@ func (h *workspaceHandler) collection(w http.ResponseWriter, r *http.Request) {
 		Links:       links,
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	if !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, TMSWebMercatorQuad) {
+		resp.Links = slices.DeleteFunc(resp.Links, func(link Link) bool { return link.Rel == "describedby" })
+	}
+	for _, id := range ws.Settings.OGCTilesAPI.Settings.TileMatrixSets {
+		g := Snapshot(id)
+		if g.Allows(resource) && !slices.Contains(resp.CRS, g.definition.CRS) {
+			resp.CRS = append(resp.CRS, g.definition.CRS)
+		}
+	}
+	native := 0
+	if p := resource.ProjectionPlan(); p != nil {
+		native = p.Native
+	}
+	if native == 0 {
+		switch {
+		case resource.Layer != nil && resource.Layer.NativeExtent != nil:
+			native = resource.Layer.NativeExtent.SRID
+		case resource.Coverage != nil && resource.Coverage.NativeExtent != nil:
+			native = resource.Coverage.NativeExtent.SRID
+		}
+	}
+	if native > 0 {
+		uri := crs.ToHTTPURI(native)
+		if !slices.Contains(resp.CRS, uri) {
+			resp.CRS = append(resp.CRS, uri)
+		}
+	}
+	return resp
 }
 
 // collectionTilesets handles GET /collections/{collectionId}/tiles
@@ -421,22 +439,25 @@ func (h *workspaceHandler) collectionTilesets(w http.ResponseWriter, r *http.Req
 	}
 
 	base := h.workspaceBaseURL(r, ws.Name)
-	var tilesets []TileSetMetadata
+	tilesets := make([]TileSetMetadata, 0)
 
 	// Create tileset entry for each enabled TileMatrixSet
 	for _, tmsID := range ws.Settings.OGCTilesAPI.Settings.TileMatrixSets {
-		tms, err := GetTileMatrixSetDefinition(tmsID)
-		if err != nil {
+		tms, err := lookupDefinition(tmsID)
+		if err != nil || !(GridSnapshot{tms}).Allows(&workspace.PublishedResource{Kind: workspace.ResourceFeature, Layer: layer}) {
 			continue
 		}
 
 		tileset := TileSetMetadata{
-			Title:           layer.Title,
-			Description:     layer.Description,
-			DataType:        DataTypeVector,
-			TileMatrixSetID: tmsID,
-			CRS:             tms.CRS,
+			Title:               layer.Title,
+			Description:         layer.Description,
+			DataType:            DataTypeVector,
+			TileMatrixSetLimits: h.mapTileMatrixLimits(tms),
+			TileMatrixSetURI:    tms.URI,
+			TileMatrixSetID:     tmsID,
+			CRS:                 tms.CRS,
 			Links: []Link{
+				{Href: base + "/tileMatrixSets/" + urlPathEscape(tmsID), Rel: "http://www.opengis.net/def/rel/ogc/1.0/tiling-scheme", Type: MediaTypeJSON},
 				{Href: fmt.Sprintf("%s/collections/%s/tiles/%s", base, urlPathEscape(collectionID), urlPathEscape(tmsID)), Rel: "self", Type: MediaTypeJSON},
 				{Href: ogcTileItemURL(base, collectionID, "tiles", tmsID), Rel: "item", Type: MediaTypeMVT},
 			},
@@ -482,19 +503,21 @@ func (h *workspaceHandler) collectionTileset(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tms, err := GetTileMatrixSetDefinition(tmsID)
-	if err != nil {
+	tms, err := lookupDefinition(tmsID)
+	if err != nil || !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, tmsID) || !(GridSnapshot{tms}).Allows(&workspace.PublishedResource{Kind: workspace.ResourceFeature, Layer: layer}) {
 		writeErr(w, http.StatusNotFound, "NotFound", fmt.Sprintf("TileMatrixSet not found: %s", tmsID))
 		return
 	}
 
 	base := h.workspaceBaseURL(r, ws.Name)
 	resp := TileSetMetadata{
-		Title:           layer.Title,
-		Description:     layer.Description,
-		DataType:        DataTypeVector,
-		TileMatrixSetID: tmsID,
-		CRS:             tms.CRS,
+		Title:               layer.Title,
+		Description:         layer.Description,
+		DataType:            DataTypeVector,
+		TileMatrixSetLimits: h.mapTileMatrixLimits(tms),
+		TileMatrixSetURI:    tms.URI,
+		TileMatrixSetID:     tmsID,
+		CRS:                 tms.CRS,
 		Links: []Link{
 			{Href: fmt.Sprintf("%s/collections/%s/tiles/%s", base, urlPathEscape(collectionID), urlPathEscape(tmsID)), Rel: "self", Type: MediaTypeJSON},
 			{Href: ogcTileItemURL(base, collectionID, "tiles", tmsID), Rel: "item", Type: MediaTypeMVT},
@@ -534,19 +557,24 @@ func (h *workspaceHandler) getVectorTile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	layer, svc := ws.GetLayer(collectionID)
+	if layer == nil || !layer.VisibleToRole(workspaceRole(r, ws.ID)) {
+		writeErr(w, http.StatusNotFound, "NotFound", "collection not found")
+		return
+	}
+
+	grid := Snapshot(tmsID)
+	if !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, tmsID) || !grid.Allows(&workspace.PublishedResource{Kind: workspace.ResourceFeature, Layer: layer}) {
+		writeErr(w, 404, "NotFound", "tile matrix set is not enabled for this resource")
+		return
+	}
 	// Validate coordinates
-	if err := ValidateTileCoords(tmsID, coordinates.Matrix, coordinates.Column, coordinates.Row); err != nil {
+	if err := grid.Validate(coordinates.Matrix, coordinates.Column, coordinates.Row); err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameter", err.Error())
 		return
 	}
 	if coordinates.Matrix < h.cfg.Tiles.MinZoom || coordinates.Matrix > h.cfg.Tiles.MaxZoom {
 		writeErr(w, http.StatusBadRequest, "InvalidParameter", "zoom level outside configured range")
-		return
-	}
-
-	layer, svc := ws.GetLayer(collectionID)
-	if layer == nil || !layer.VisibleToRole(workspaceRole(r, ws.ID)) {
-		writeErr(w, http.StatusNotFound, "NotFound", "collection not found")
 		return
 	}
 
@@ -557,7 +585,7 @@ func (h *workspaceHandler) getVectorTile(w http.ResponseWriter, r *http.Request)
 	aliasKey := cache.MVTTileKey(ws.ID, collectionID, tmsID, coordinates.Matrix, coordinates.Column, coordinates.Row)
 	cacheFill := h.cache.BeginFill(cache.CacheTypeTiles, aliasKey)
 	result, err := h.tileEngine().Fetch(r.Context(), EngineRequest{
-		Workspace: ws, Resource: &workspace.PublishedResource{Kind: workspace.ResourceFeature, Service: svc, Layer: layer},
+		Grid: grid, Workspace: ws, Resource: &workspace.PublishedResource{Kind: workspace.ResourceFeature, Service: svc, Layer: layer},
 		TileType: "vector", MatrixSet: tmsID, Zoom: coordinates.Matrix, Column: coordinates.Column, Row: coordinates.Row,
 		Format: MediaTypeMVT, UseCache: ws.Settings.OGCTilesAPI.Settings.CacheEnabled,
 	})
@@ -572,7 +600,7 @@ func (h *workspaceHandler) getVectorTile(w http.ResponseWriter, r *http.Request)
 	}
 	// Keep the historical in-memory alias during the cache-key migration. The
 	// durable entry remains protocol-neutral and canonical.
-	if h.cache != nil && ws.Settings.OGCTilesAPI.Settings.CacheEnabled {
+	if h.cache != nil && ws.Settings.OGCTilesAPI.Settings.CacheEnabled && builtins[tmsID] != nil {
 		h.cache.SetTile(aliasKey, result.Data, 0, cacheFill)
 	}
 	w.Header().Set("Content-Type", result.ContentType)
@@ -608,11 +636,11 @@ func (h *workspaceHandler) collectionMapTilesets(w http.ResponseWriter, r *http.
 	}
 
 	base := h.workspaceBaseURL(r, ws.Name)
-	var tilesets []TileSetMetadata
+	tilesets := make([]TileSetMetadata, 0)
 
 	for _, tmsID := range ws.Settings.OGCTilesAPI.Settings.TileMatrixSets {
-		tms, err := GetTileMatrixSetDefinition(tmsID)
-		if err != nil {
+		tms, err := lookupDefinition(tmsID)
+		if err != nil || !(GridSnapshot{tms}).Allows(resource) {
 			continue
 		}
 
@@ -673,8 +701,8 @@ func (h *workspaceHandler) collectionMapTileset(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	tms, err := GetTileMatrixSetDefinition(tmsID)
-	if err != nil {
+	tms, err := lookupDefinition(tmsID)
+	if err != nil || !(GridSnapshot{tms}).Allows(resource) {
 		writeErr(w, http.StatusNotFound, "NotFound", fmt.Sprintf("TileMatrixSet not found: %s", tmsID))
 		return
 	}
@@ -769,7 +797,12 @@ func (h *workspaceHandler) getMapTile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate coordinates
-	if err := ValidateTileCoords(tmsID, coordinates.Matrix, coordinates.Column, coordinates.Row); err != nil {
+	grid := Snapshot(tmsID)
+	if !grid.Allows(resource) {
+		writeErr(w, 404, "NotFound", "tile matrix set is not enabled for this resource")
+		return
+	}
+	if err := grid.Validate(coordinates.Matrix, coordinates.Column, coordinates.Row); err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameter", err.Error())
 		return
 	}
@@ -783,7 +816,7 @@ func (h *workspaceHandler) getMapTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.tileEngine().Fetch(r.Context(), EngineRequest{
-		Workspace: ws, Resource: resource, TileType: "map", MatrixSet: tmsID,
+		Grid: grid, Workspace: ws, Resource: resource, TileType: "map", MatrixSet: tmsID,
 		Zoom: coordinates.Matrix, Column: coordinates.Column, Row: coordinates.Row, Format: string(format), Style: styleName,
 		UseCache: ws.Settings.OGCTilesAPI.Settings.CacheEnabled,
 		Time:     firstNonEmpty(r.URL.Query().Get("datetime"), r.URL.Query().Get("time")), Elevation: r.URL.Query().Get("elevation"),
@@ -857,7 +890,7 @@ func parseOGCTileCoordinates(r *http.Request) (ogcTileCoordinates, string) {
 	}
 	for _, parameter := range parameters {
 		value, err := strconv.Atoi(chi.URLParam(r, parameter.name))
-		if err != nil {
+		if err != nil || parameter.name == "tileMatrix" && strconv.Itoa(value) != chi.URLParam(r, parameter.name) {
 			return ogcTileCoordinates{}, parameter.name
 		}
 		*parameter.destination = value
@@ -910,15 +943,16 @@ func (h *workspaceHandler) tileJSON(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "NotFound", "collection not found")
 		return
 	}
+	if !containsString(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets, TMSWebMercatorQuad) {
+		writeErr(w, http.StatusNotFound, "NotFound", "TileJSON requires WebMercatorQuad")
+		return
+	}
 	if resource.Kind == workspace.ResourceCoverage || resource.Kind == workspace.ResourceGroup {
 		if !ws.Settings.OGCTilesAPI.Settings.MapTiles.Enabled {
 			writeErr(w, http.StatusForbidden, "ServiceDisabled", "Map tiles are not enabled")
 			return
 		}
 		tmsID := TMSWebMercatorQuad
-		if len(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets) > 0 {
-			tmsID = ws.Settings.OGCTilesAPI.Settings.TileMatrixSets[0]
-		}
 		format := "png"
 		if len(ws.Settings.OGCTilesAPI.Settings.MapTiles.Formats) > 0 {
 			switch ws.Settings.OGCTilesAPI.Settings.MapTiles.Formats[0] {
@@ -953,9 +987,6 @@ func (h *workspaceHandler) tileJSON(w http.ResponseWriter, r *http.Request) {
 
 	// Get preferred TileMatrixSet
 	tmsID := TMSWebMercatorQuad
-	if len(ws.Settings.OGCTilesAPI.Settings.TileMatrixSets) > 0 {
-		tmsID = ws.Settings.OGCTilesAPI.Settings.TileMatrixSets[0]
-	}
 
 	baseURL := h.getBaseURL(r)
 	opts := TileJSONOptions{

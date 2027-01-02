@@ -45,6 +45,7 @@ type DataSourceFactory func(svc *store.Service) (datasource.DataSource, error)
 
 // Registry manages workspaces at runtime.
 type Registry struct {
+	gridSRID func(string) int
 	// Inserts can compete through the serialized catalog writer. Keep renames
 	// and removals ordered through the corresponding in-memory changes.
 	publicationMu         sync.RWMutex
@@ -373,6 +374,9 @@ func (r *Registry) Load(ctx context.Context) (loadErr error) {
 			ws.Services[svc.ID] = svc
 		}
 
+		if err := r.loadProjections(ctx, ws); err != nil {
+			return err
+		}
 		r.workspaces[ws.Name] = ws
 		r.workspacesByID[ws.ID] = ws
 	}
@@ -656,6 +660,14 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 			_ = prepared.Close()
 		}
 	}()
+	if replace || !candidate.Enabled {
+		service.install(prepared)
+		if err = r.compiler(ws, ws.projectionSettings).service(ctx, service); err != nil {
+			return nil, err
+		}
+	}
+	r.publicationMu.RLock()
+	defer r.publicationMu.RUnlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	active := r.workspacesByID[workspaceID]
@@ -665,6 +677,9 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	svc := active.GetService(current.ID)
 	if svc == nil {
 		return nil, ErrServiceNotFound
+	}
+	if (replace || !candidate.Enabled) && (active.CapabilitiesRevision() != ws.CapabilitiesRevision() || active.TileRevision != ws.TileRevision) {
+		return nil, store.ErrProjectionConflict
 	}
 	if reader, ok := prepared.(*tilearchive.Reader); ok && svc.Archive != nil {
 		metadata := reader.Metadata()
@@ -682,6 +697,8 @@ func (r *Registry) UpdateService(ctx context.Context, workspaceID, serviceIdenti
 	if replace || !saved.Enabled {
 		old := svc.backend()
 		svc.install(prepared)
+		svc.publishPlans(service)
+		r.rebuildGroups(active)
 		if input.ArchiveMetadata != nil && svc.Archive != nil {
 			svc.Archive.Metadata = *input.ArchiveMetadata
 			svc.Archive.Generation++
@@ -737,6 +754,22 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 			return err
 		}
 	}
+	r.mu.RLock()
+	base := r.workspacesByID[workspaceID]
+	if base == nil || r.quiescedServices[serviceID] {
+		r.mu.RUnlock()
+		if newSource != nil {
+			_ = newSource.Close()
+		}
+		if base != nil {
+			return ErrServiceNotFound
+		}
+		return ErrWorkspaceNotFound
+	}
+	service = snapshotService(base.GetService(serviceID))
+	revision, tileRevision := base.CapabilitiesRevision(), base.TileRevision
+	c := r.compiler(base, cloneMetadata(base.projectionSettings))
+	r.mu.RUnlock()
 	if service == nil {
 		layers, listErr := r.store.ListLayers(ctx, serviceID)
 		if listErr != nil {
@@ -768,6 +801,15 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 			quarantineInvalidSQLViews(ctx, service)
 		}
 	}
+	service.install(newSource)
+	if err := c.service(ctx, service); err != nil {
+		if newSource != nil {
+			_ = newSource.Close()
+		}
+		return err
+	}
+	r.publicationMu.RLock()
+	defer r.publicationMu.RUnlock()
 	r.mu.Lock()
 	ws, ok = r.workspacesByID[workspaceID]
 	if !ok || r.quiescedServices[serviceID] {
@@ -780,9 +822,17 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 		}
 		return ErrServiceNotFound
 	}
+	if ws.CapabilitiesRevision() != revision || ws.TileRevision != tileRevision {
+		r.mu.Unlock()
+		if newSource != nil {
+			_ = newSource.Close()
+		}
+		return store.ErrProjectionConflict
+	}
 	current := ws.GetService(serviceID)
 	if current == nil {
 		ws.Services[serviceID] = service
+		r.rebuildGroups(ws)
 		ws.TileRevision++
 		r.mu.Unlock()
 		r.invalidateWorkspaceCache(workspaceID)
@@ -790,6 +840,8 @@ func (r *Registry) RefreshService(ctx context.Context, workspaceID, serviceIdent
 	}
 	oldSource := current.backend()
 	current.install(newSource)
+	current.publishPlans(service)
+	r.rebuildGroups(ws)
 	ws.TileRevision++
 	r.mu.Unlock()
 	if oldSource != nil {
@@ -862,13 +914,22 @@ func (r *Registry) CreateLayer(ctx context.Context, workspaceID, serviceIdentifi
 		}
 	}
 	r.mu.RUnlock()
-	// Create in store
+	candidate := runtimeFeatureLayer(&store.Layer{SourceLayer: input.SourceLayer, PublicID: input.PublicID, TargetCRS: input.TargetCRS, IsSQLView: input.IsSQLView, SQLViewConfig: input.SQLViewConfig, NativeExtent: input.NativeExtent})
+	plan, revision, err := r.prepareResource(ctx, workspaceID, input.ServiceID, candidate, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	input.TargetCRS = candidate.TargetCRS
+	if revision > 0 {
+		input.ExpectedRevision = revision
+	}
 	layerData, err := r.store.CreateLayer(ctx, input)
 	if err != nil {
 		return nil, err
 	}
 
 	layer := runtimeFeatureLayer(layerData)
+	layer.Projection, layer.mapMetadata = plan, candidate.mapMetadata
 	// Add to service
 	r.mu.Lock()
 	ws, ok := r.workspacesByID[workspaceID]
@@ -929,7 +990,27 @@ func (r *Registry) UpdateLayer(ctx context.Context, workspaceID, serviceIdentifi
 		r.mu.RUnlock()
 	}
 
-	// Update in store
+	candidate := *oldLayer
+	if input.TargetCRS != nil {
+		candidate.TargetCRS = *input.TargetCRS
+	}
+	if input.SQLViewConfig != nil {
+		candidate.SQLViewConfig = input.SQLViewConfig
+	}
+	if input.NativeExtent != nil {
+		candidate.NativeExtent = input.NativeExtent
+	}
+	runtime := runtimeFeatureLayer(&candidate)
+	plan, revision, err := r.prepareResource(ctx, workspaceID, actualServiceID, runtime, nil, input.TargetCRS != nil || input.SQLViewConfig != nil)
+	if err != nil {
+		return nil, err
+	}
+	if input.TargetCRS != nil {
+		input.TargetCRS = &runtime.TargetCRS
+	}
+	if revision > 0 {
+		input.ExpectedRevision = revision
+	}
 	layerData, err := r.store.UpdateLayer(ctx, layerID, input)
 	if err != nil {
 		return nil, err
@@ -962,6 +1043,8 @@ func (r *Registry) UpdateLayer(ctx context.Context, workspaceID, serviceIdentifi
 	}
 
 	*layer = *runtimeFeatureLayer(layerData)
+	layer.Projection, layer.mapMetadata = plan, runtime.mapMetadata
+	r.rebuildGroups(ws)
 	// A layer-group map cache is keyed by the group identifier, so a child
 	// update must invalidate the workspace tile namespace as well.
 	if len(ws.GroupReferences(layer.PublicID)) > 0 {
@@ -1025,6 +1108,7 @@ func (r *Registry) DeleteLayer(ctx context.Context, workspaceID, serviceIdentifi
 	svc = ws.ResolveService(actualServiceID)
 	if svc != nil {
 		svc.RemoveLayer(layer.PublicID)
+		ws.forgetProjection("layer", layerID)
 	}
 
 	return nil
@@ -1219,8 +1303,29 @@ func (r *Registry) UpdateOGCAPISettings(ctx context.Context, workspaceID string,
 
 // UpdateOGCTilesAPISettings updates OGC Tiles API settings for a workspace.
 func (r *Registry) UpdateOGCTilesAPISettings(ctx context.Context, workspaceID string, settings store.OGCTilesAPISettings) error {
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
+	old, release, exists := r.AcquireByID(workspaceID)
+	defer release()
+	var next *Workspace
+	if exists && old.Settings != nil {
+		next = snapshotWorkspace(old)
+		next.Settings.OGCTilesAPI = cloneMetadata(settings)
+		current, candidate := r.compiler(old, old.projectionSettings), r.compiler(next, next.projectionSettings)
+		if !reflect.DeepEqual(current.grids, candidate.grids) {
+			if err := candidate.compile(ctx, next); err != nil {
+				return err
+			}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if next != nil {
+		active := r.workspacesByID[workspaceID]
+		if active == nil || active.CapabilitiesRevision() != old.CapabilitiesRevision() || active.TileRevision != old.TileRevision {
+			return store.ErrProjectionConflict
+		}
+	}
 	if err := r.store.UpdateOGCTilesAPISettings(ctx, workspaceID, settings); err != nil {
 		return err
 	}
@@ -1228,6 +1333,9 @@ func (r *Registry) UpdateOGCTilesAPISettings(ctx context.Context, workspaceID st
 	ws, ok := r.workspacesByID[workspaceID]
 	if ok && ws.Settings != nil {
 		ws.Settings.OGCTilesAPI = cloneMetadata(settings)
+		if next != nil {
+			ws.publishPlans(next)
+		}
 		ws.TileRevision++
 	}
 
@@ -1242,14 +1350,45 @@ func (r *Registry) UpdateWCSSettings(ctx context.Context, workspaceID string, se
 	if !ok {
 		return errors.New("coverage persistence is unavailable")
 	}
+	r.publicationMu.Lock()
+	defer r.publicationMu.Unlock()
+	old, release, exists := r.AcquireByID(workspaceID)
+	defer release()
+	var next *Workspace
+	if exists && old.Settings != nil {
+		previous := old.Settings.WCS
+		if !reflect.DeepEqual(previous.AllowedOutputCRS, settings.AllowedOutputCRS) ||
+			!reflect.DeepEqual(previous.AllowedSubsettingCRS, settings.AllowedSubsettingCRS) ||
+			!reflect.DeepEqual(previous.Extensions, settings.Extensions) {
+			next = snapshotWorkspace(old)
+			next.Settings.WCS = cloneMetadata(settings)
+			candidate := r.compiler(next, next.projectionSettings)
+			for _, svc := range next.Services {
+				if len(svc.Coverages) > 0 {
+					if err := candidate.service(ctx, svc); err != nil {
+						return err
+					}
+				}
+			}
+			candidate.groups(next)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ws := r.workspacesByID[workspaceID]
+	if exists && (ws == nil || ws.CapabilitiesRevision() != old.CapabilitiesRevision() || ws.TileRevision != old.TileRevision) {
+		return store.ErrProjectionConflict
+	}
 	if err := coverageStore.UpdateWCSSettings(ctx, workspaceID, settings); err != nil {
 		return err
 	}
-	r.mu.Lock()
-	if ws := r.workspacesByID[workspaceID]; ws != nil && ws.Settings != nil {
+	if ws != nil && ws.Settings != nil {
 		ws.Settings.WCS = cloneMetadata(settings)
+		if next != nil {
+			ws.publishPlans(next)
+		}
+
 	}
-	r.mu.Unlock()
 	r.invalidateWorkspaceCache(workspaceID)
 	return nil
 }
@@ -1309,6 +1448,15 @@ func (r *Registry) CreateCoverage(ctx context.Context, workspaceID string, input
 		}
 	}
 	r.mu.RUnlock()
+	candidate := &Coverage{TargetCRS: input.TargetCRS, SourceCoverage: input.SourceCoverage, PublicID: input.PublicID}
+	plan, revision, err := r.prepareResource(ctx, workspaceID, input.ServiceID, nil, candidate, true)
+	if err != nil {
+		return nil, err
+	}
+	input.TargetCRS = candidate.TargetCRS
+	if revision > 0 {
+		input.ExpectedRevision = revision
+	}
 	item, err := coverageStore.CreateCoverage(ctx, input)
 	if err != nil {
 		return nil, err
@@ -1324,6 +1472,7 @@ func (r *Registry) CreateCoverage(ctx context.Context, workspaceID string, input
 		return nil, ErrServiceNotFound
 	}
 	coverage := runtimeCoverage(item)
+	coverage.Projection, coverage.mapMetadata, coverage.coverageInfo = plan, candidate.mapMetadata, candidate.coverageInfo
 	svc.Coverages[item.PublicID] = coverage
 	r.invalidateCapabilitiesCache(workspaceID)
 	return cloneMetadata(coverage), nil
@@ -1358,6 +1507,20 @@ func (r *Registry) UpdateCoverage(ctx context.Context, workspaceID, serviceID, c
 		}
 		r.mu.RUnlock()
 	}
+	candidate := runtimeCoverage(old)
+	if input.TargetCRS != nil {
+		candidate.TargetCRS = *input.TargetCRS
+	}
+	plan, revision, err := r.prepareResource(ctx, workspaceID, serviceID, nil, candidate, input.TargetCRS != nil)
+	if err != nil {
+		return nil, err
+	}
+	if input.TargetCRS != nil {
+		input.TargetCRS = &candidate.TargetCRS
+	}
+	if revision > 0 {
+		input.ExpectedRevision = revision
+	}
 	item, err := coverageStore.UpdateCoverage(ctx, coverageID, input)
 	if err != nil {
 		return nil, err
@@ -1373,10 +1536,12 @@ func (r *Registry) UpdateCoverage(ctx context.Context, workspaceID, serviceID, c
 		return nil, ErrServiceNotFound
 	}
 	coverage := runtimeCoverage(item)
+	coverage.Projection, coverage.mapMetadata, coverage.coverageInfo = plan, candidate.mapMetadata, candidate.coverageInfo
 	if old.PublicID != item.PublicID {
 		delete(svc.Coverages, old.PublicID)
 	}
 	svc.Coverages[item.PublicID] = coverage
+	r.rebuildGroups(ws)
 	r.invalidateWorkspaceCache(workspaceID)
 	return cloneMetadata(coverage), nil
 }
@@ -1412,6 +1577,7 @@ func (r *Registry) DeleteCoverage(ctx context.Context, workspaceID, serviceID, c
 			for publicID, item := range svc.Coverages {
 				if item.ID == coverageID {
 					delete(svc.Coverages, publicID)
+					ws.forgetProjection("coverage", coverageID)
 				}
 			}
 		}
@@ -1579,7 +1745,7 @@ func cloneTileCacheParameters(value *store.TileCacheParameterPolicy) *store.Tile
 }
 
 func runtimeFeatureLayer(item *store.Layer) *Layer {
-	result := &Layer{ID: item.ID, SourceLayer: item.SourceLayer, PublicID: item.PublicID, Title: item.Title, Description: item.Description,
+	result := &Layer{TargetCRS: item.TargetCRS, ID: item.ID, SourceLayer: item.SourceLayer, PublicID: item.PublicID, Title: item.Title, Description: item.Description,
 		Enabled: item.Enabled, CRSDefault: item.CRSDefault, IsSQLView: item.IsSQLView, Public: item.Public,
 		AllowedRoles: append([]string(nil), item.AllowedRoles...), DefaultStyle: item.DefaultStyle, Styles: append([]string(nil), item.Styles...),
 		NativeExtent: cloneExtent(item.NativeExtent), TileCacheQuotaBytes: item.TileCacheQuotaBytes,
@@ -1600,7 +1766,7 @@ func runtimeFeatureLayer(item *store.Layer) *Layer {
 }
 
 func runtimeCoverage(item *store.Coverage) *Coverage {
-	result := &Coverage{
+	result := &Coverage{TargetCRS: item.TargetCRS,
 		ID: item.ID, SourceCoverage: item.SourceCoverage, PublicID: item.PublicID,
 		Title: item.Title, Description: item.Description, Enabled: item.Enabled,
 		Public: item.Public, AllowedRoles: item.AllowedRoles, RangeFields: item.RangeFields,

@@ -61,6 +61,8 @@ An entry without a port matches any port on that host. Host names are compared a
 
 The server loads DuckDB's spatial extension and exposes spatial tables. The configured path must pass Datasource.AllowedPaths and be readable by the process.
 
+Use [publication targets](projections.md) to serve another projection without converting stored coordinates.
+
 `srid` declares the **native CRS of the stored coordinates**, not the desired response CRS. Set it explicitly for ordinary DuckDB tables without CRS metadata; unknown CRS is no longer silently treated as EPSG:4326. For a database with different CRSs, use `layer_srids`, for example `{"geographic_points":4326,"projected_roads":3857}`. The console exposes the native SRID; per-table overrides are available in advanced connection JSON. Single-column primary keys, including custom names, take precedence over conventional `id`/`fid` names for feature identity.
 
 New managed imports persist native CRS metadata inside their encrypted database and generate a discoverable primary key when necessary. Older managed imports recover CRS metadata from their original persisted import plan. Import reprojection follows XY (longitude/easting first) order. GeoParquet imports accept native geometry and binary WKB columns.
@@ -79,7 +81,7 @@ Imports reprojected before the 2026-09-14 candidate remediation may contain inco
 }
 ~~~
 
-GeoParquet may be local or remote when allowed by policy. Geometry metadata and CRS are read from the file where available.
+GeoParquet may be local or remote when allowed by policy. Geometry metadata and CRS are read from the file where available. GeoParquet defaults to CRS84 when the CRS member is absent. An explicit `crs: null` means the coordinates are unknown. Supply the verified native `connection_info.srid` before reading geometry in that case.
 
 ## Vector files
 
@@ -102,7 +104,7 @@ VRT and indirect/XML source formats (including GML and KML inputs) are not accep
 }
 ~~~
 
-Omit layer during discovery to enumerate a multi-layer container such as GeoPackage. The geometry column, ID column, and SRID fields override detection.
+Omit layer during discovery to enumerate a multi-layer container such as GeoPackage. The geometry column, ID column, and SRID fields override detection. A shapefile without a projection sidecar can still be discovered and counted. Set the verified native `srid` in the store connection settings and rediscover the layer before publishing or requesting coordinates. See [source declarations and import conversion](projections.md#source-and-deployment-requirements).
 
 `open_options` accepts only `FLATTEN_NESTED_ATTRIBUTES`, `NESTED_ATTRIBUTE_SEPARATOR`, `ARRAY_AS_STRING`, `DATE_AS_STRING`, `ADJUST_GEOM_TYPE`, `ADJUST_TYPE`, and `LIST_ALL_TABLES`. These become GDAL `KEY=VALUE` open options. File/schema-bearing and unknown options are rejected.
 

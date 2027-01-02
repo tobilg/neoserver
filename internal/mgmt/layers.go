@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
@@ -70,6 +71,8 @@ type DimensionResponse struct {
 
 // LayerResponse is the API response for a layer.
 type LayerResponse struct {
+	TargetCRS           string                          `json:"target_crs,omitempty"`
+	Projection          *projection.Plan                `json:"projection,omitempty"`
 	ID                  string                          `json:"id"`
 	ServiceID           string                          `json:"service_id"`
 	SourceLayer         string                          `json:"source_layer"`
@@ -126,6 +129,7 @@ type DimensionInput struct {
 
 // CreateLayerRequest is the request to create a layer.
 type CreateLayerRequest struct {
+	TargetCRS   createTarget        `json:"target_crs,omitempty"`
 	SourceLayer string              `json:"source_layer"`
 	PublicID    string              `json:"public_id,omitempty"`
 	Title       string              `json:"title,omitempty"`
@@ -183,6 +187,7 @@ type SQLViewColumnResponse struct {
 
 // UpdateLayerRequest is the request to update a layer.
 type UpdateLayerRequest struct {
+	TargetCRS           targetPatch                     `json:"target_crs,omitempty"`
 	PublicID            string                          `json:"public_id,omitempty"`
 	Title               *string                         `json:"title,omitempty"`
 	Description         *string                         `json:"description,omitempty"`
@@ -235,6 +240,7 @@ func (h *handler) listLayers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result []LayerResponse
+
 	for _, l := range layers {
 		// Convert dimensions for response
 		var dims []*DimensionResponse
@@ -257,7 +263,7 @@ func (h *handler) listLayers(w http.ResponseWriter, r *http.Request) {
 		if l.SQLViewConfig != nil {
 			sqlViewConfig = convertSQLViewConfigToResponse(l.SQLViewConfig)
 		}
-		result = append(result, LayerResponse{
+		result = append(result, LayerResponse{TargetCRS: l.TargetCRS, Projection: h.resourcePlan(workspaceID, serviceID, l.PublicID, l.ID),
 			ID:                  l.ID,
 			ServiceID:           l.ServiceID,
 			SourceLayer:         l.SourceLayer,
@@ -493,7 +499,7 @@ func (h *handler) createLayer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	input := store.CreateLayerInput{
+	input := store.CreateLayerInput{TargetCRS: string(req.TargetCRS),
 		ServiceID:           serviceID,
 		SourceLayer:         req.SourceLayer,
 		PublicID:            req.PublicID,
@@ -531,6 +537,9 @@ func (h *handler) createLayer(w http.ResponseWriter, r *http.Request) {
 
 	// Use registry.CreateLayer to update both store AND runtime registry
 	layer, err := h.registry.CreateLayer(ctx, workspaceID, serviceID, input)
+	if projectionError(w, err) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrDuplicateKey) {
 			writeError(w, http.StatusConflict, "Conflict", "public_id is already published in this workspace: "+req.PublicID)
@@ -571,7 +580,7 @@ func (h *handler) createLayer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusCreated, LayerResponse{
+	writeJSON(w, http.StatusCreated, LayerResponse{TargetCRS: layer.TargetCRS, Projection: layer.Projection,
 		ID:                  layer.ID,
 		ServiceID:           serviceID,
 		SourceLayer:         layer.SourceLayer,
@@ -649,7 +658,7 @@ func (h *handler) getLayer(w http.ResponseWriter, r *http.Request) {
 		sqlViewConfig = convertSQLViewConfigToResponse(layer.SQLViewConfig)
 	}
 
-	writeJSON(w, http.StatusOK, LayerResponse{
+	writeJSON(w, http.StatusOK, LayerResponse{TargetCRS: layer.TargetCRS, Projection: h.resourcePlan(workspaceID, serviceID, layer.PublicID, layer.ID),
 		ID:                  layer.ID,
 		ServiceID:           layer.ServiceID,
 		SourceLayer:         layer.SourceLayer,
@@ -738,7 +747,7 @@ func (h *handler) updateLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input := store.UpdateLayerInput{}
+	input := store.UpdateLayerInput{TargetCRS: req.TargetCRS.value}
 	if req.PublicID != "" {
 		input.PublicID = &req.PublicID
 	}
@@ -803,6 +812,9 @@ func (h *handler) updateLayer(w http.ResponseWriter, r *http.Request) {
 
 	// Use registry.UpdateLayer to update both store AND runtime registry
 	layer, err := h.registry.UpdateLayer(ctx, workspaceID, serviceID, layerID, input)
+	if projectionError(w, err) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrDuplicateKey) {
 			writeError(w, http.StatusConflict, "Conflict", "public_id is already published in this workspace: "+req.PublicID)
@@ -851,7 +863,7 @@ func (h *handler) updateLayer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, LayerResponse{
+	writeJSON(w, http.StatusOK, LayerResponse{TargetCRS: layer.TargetCRS, Projection: layer.Projection,
 		ID:                  layer.ID,
 		ServiceID:           serviceID,
 		SourceLayer:         layer.SourceLayer,

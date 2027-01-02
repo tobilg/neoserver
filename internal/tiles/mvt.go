@@ -20,6 +20,7 @@ import (
 
 // MVTGenerator generates Mapbox Vector Tiles (MVT) from data sources.
 type MVTGenerator struct {
+	grid             GridSnapshot
 	outputName       string // Public MVT identity, independent of source lookup.
 	extent           int    // MVT extent, typically 4096
 	buffer           int    // Tile buffer in pixels, typically 256
@@ -93,18 +94,19 @@ func (g *MVTGenerator) GenerateSQLViewTileWithLimits(ctx context.Context, ds dat
 	if bytes > 0 {
 		limited.maxTileBytes = min(limited.maxTileBytes, bytes)
 	}
-	bounds, err := TileBBoxWGS84(tms, z, x, y)
+	d, err := g.grid.resolve(tms)
 	if err != nil {
 		return nil, err
 	}
-	params := datasource.QueryParams{BBox: &datasource.BBox{MinX: bounds.MinX, MinY: bounds.MinY, MaxX: bounds.MaxX, MaxY: bounds.MaxY}, BBoxSRID: 4326, OutputSRID: GetTMSSRID(tms), Limit: limited.maxFeatures + 1}
+	limited.grid = GridSnapshot{d}
+	nativeBounds, err := d.bounds(z, x, y)
+	if err != nil {
+		return nil, err
+	}
+	params := limited.queryParams(d, z, x, y, nativeBounds)
 	rows, err := ds.QuerySQLView(ctx, config, params)
 	if err != nil {
 		return nil, fmt.Errorf("query SQL view for tile: %w", err)
-	}
-	nativeBounds, err := TileBBox(tms, z, x, y)
-	if err != nil {
-		return nil, err
 	}
 	return limited.encodeFeaturesToMVT(rows, layer.Name, nativeBounds)
 }
@@ -112,7 +114,14 @@ func (g *MVTGenerator) GenerateSQLViewTileWithLimits(ctx context.Context, ds dat
 // GenerateTile generates an MVT tile for the given layer.
 func (g *MVTGenerator) GenerateTile(ctx context.Context, ds datasource.DataSource, layer *datasource.LayerInfo, tms string, z, x, y int) ([]byte, error) {
 	// Get tile bounds in the native CRS of the TMS
-	bounds, err := TileBBox(tms, z, x, y)
+	d, err := g.grid.resolve(tms)
+	if err != nil {
+		return nil, err
+	}
+	local := *g
+	local.grid = GridSnapshot{d}
+	g = &local
+	bounds, err := d.bounds(z, x, y)
 	if err != nil {
 		return nil, err
 	}
@@ -236,26 +245,11 @@ func (g *MVTGenerator) generateDuckDBTile(ctx context.Context, ds datasource.Dat
 // generateDuckDBTileFallback generates MVT by fetching features and encoding manually.
 // This is a fallback for when native ST_AsMVT is not available.
 func (g *MVTGenerator) generateDuckDBTileFallback(ctx context.Context, ds datasource.DataSource, layer *datasource.LayerInfo, tms string, z, x, y int, bounds *TileBounds) ([]byte, error) {
-	// Get WGS84 bounds for querying
-	wgsBounds, err := TileBBoxWGS84(tms, z, x, y)
+	d, err := g.grid.resolve(tms)
 	if err != nil {
 		return nil, err
 	}
-
-	// Query features within the tile bounds
-	params := datasource.QueryParams{
-		BBox: &datasource.BBox{
-			MinX: wgsBounds.MinX,
-			MinY: wgsBounds.MinY,
-			MaxX: wgsBounds.MaxX,
-			MaxY: wgsBounds.MaxY,
-		},
-		BBoxSRID:   4326,
-		OutputSRID: GetTMSSRID(tms),
-		Limit:      g.maxFeatures + 1,
-		Offset:     0,
-	}
-
+	params := g.queryParams(d, z, x, y, bounds)
 	features, err := ds.Query(ctx, layer.Name, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query features for tile: %w", err)
@@ -263,6 +257,40 @@ func (g *MVTGenerator) generateDuckDBTileFallback(ctx context.Context, ds dataso
 
 	// Convert features to MVT
 	return g.encodeFeaturesToMVT(features, layer.Name, bounds)
+}
+
+func (g *MVTGenerator) queryParams(d *TileMatrixSetDefinition, z, x, y int, b *TileBounds) datasource.QueryParams {
+	srid := d.srid
+	if d.ID == TMSWebMercatorQuad {
+		b = webMercatorTileBBoxWGS84(z, x, y)
+		srid = 4326
+	} else if d.srid != 3857 && d.srid != 4326 {
+		dx := (b.MaxX - b.MinX) * float64(g.buffer) / float64(g.extent)
+		dy := (b.MaxY - b.MinY) * float64(g.buffer) / float64(g.extent)
+		b = &TileBounds{b.MinX - dx, b.MinY - dy, b.MaxX + dx, b.MaxY + dy}
+	}
+	return datasource.QueryParams{BBox: &datasource.BBox{MinX: b.MinX, MinY: b.MinY, MaxX: b.MaxX, MaxY: b.MaxY}, BBoxSRID: srid, OutputSRID: d.srid, Limit: g.maxFeatures + 1}
+}
+
+// In tile coordinates positive Y points down. Positive signed area is a
+// clockwise exterior on screen. Clipping and projection can reverse rings.
+func orientMVT(geometry orb.Geometry) {
+	switch v := geometry.(type) {
+	case orb.Polygon:
+		for i, r := range v {
+			if (i == 0 && r.Orientation() == orb.CW) || (i > 0 && r.Orientation() == orb.CCW) {
+				r.Reverse()
+			}
+		}
+	case orb.MultiPolygon:
+		for _, p := range v {
+			orientMVT(p)
+		}
+	case orb.Collection:
+		for _, p := range v {
+			orientMVT(p)
+		}
+	}
 }
 
 // encodeFeaturesToMVT encodes features already projected into bounds' CRS.
@@ -299,6 +327,10 @@ func (g *MVTGenerator) encodeFeaturesToMVT(features []json.RawMessage, layerName
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("invalid tile bounds")
 	}
+	if srid := g.grid.SRID(); srid != 0 && srid != 3857 && srid != 4326 {
+		dx, dy := width*float64(g.buffer)/float64(g.extent), height*float64(g.buffer)/float64(g.extent)
+		layer.Clip(orb.Bound{Min: orb.Point{bounds.MinX - dx, bounds.MinY - dy}, Max: orb.Point{bounds.MaxX + dx, bounds.MaxY + dy}})
+	}
 	for _, feature := range layer.Features {
 		feature.Geometry = project.Geometry(feature.Geometry, func(point orb.Point) orb.Point {
 			return orb.Point{
@@ -311,6 +343,9 @@ func (g *MVTGenerator) encodeFeaturesToMVT(features []json.RawMessage, layerName
 	layer.Clip(orb.Bound{Min: orb.Point{-buffer, -buffer}, Max: orb.Point{float64(g.extent) + buffer, float64(g.extent) + buffer}})
 	layer.Simplify(simplify.DouglasPeucker(1))
 	layer.RemoveEmpty(1, 1)
+	for _, f := range layer.Features {
+		orientMVT(f.Geometry)
+	}
 	data, err := mvt.Marshal(mvt.Layers{layer})
 	if err != nil {
 		return nil, fmt.Errorf("encode MVT: %w", err)

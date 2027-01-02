@@ -16,6 +16,7 @@ import (
 	"github.com/tobilg/neoserver/internal/cache"
 	"github.com/tobilg/neoserver/internal/conf"
 	claim "github.com/tobilg/neoserver/internal/conformance"
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/httputil"
 	"github.com/tobilg/neoserver/internal/identity"
@@ -195,7 +196,7 @@ func (h *workspaceHandler) collections(w http.ResponseWriter, r *http.Request) {
 	// role, so the cache key must include it to avoid serving one role's listing
 	// to another.
 	role := workspaceRole(r, ws.ID)
-	cacheKey := cache.CollectionsKey(ws.ID) + "|role=" + role
+	cacheKey := cache.CollectionsKey(ws.ID) + "|role=" + role + "|revision=" + strconv.FormatInt(ws.CapabilitiesRevision(), 10)
 	loader := func(context.Context) ([]byte, error) {
 		base := h.workspaceBaseURL(r, ws.Name)
 		cols := make([]Collection, 0)
@@ -203,20 +204,17 @@ func (h *workspaceHandler) collections(w http.ResponseWriter, r *http.Request) {
 			cols = append(cols, Collection{
 				ID: layer.PublicID, Title: layer.Title, Description: layer.Description,
 				CRS: advertisedCRSs(layer), StorageCRS: storageCRS(layer), Extent: collectionExtent(layer),
-				Links: []Link{
-					{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(layer.PublicID)), Rel: "self", Type: "application/json"},
-					{Href: fmt.Sprintf("%s/collections/%s/items", base, urlPathEscape(layer.PublicID)), Rel: "items", Type: "application/geo+json"},
-					{Href: fmt.Sprintf("%s/collections/%s/queryables", base, urlPathEscape(layer.PublicID)), Rel: "http://www.opengis.net/def/rel/ogc/1.0/queryables", Type: "application/schema+json"},
-				},
+				Links: collectionLinks(base, layer),
 			})
 		}
 		return json.Marshal(Collections{Collections: cols, Links: []Link{{Href: base + "/collections", Rel: "self", Type: "application/json"}}})
 	}
+	var etag string
 	var data []byte
 	var err error
 	source := cache.LoadSourceLoaded
 	if h.cache != nil {
-		data, source, err = h.cache.LoadBytes(r.Context(), cache.CacheTypeCollections, cacheKey, h.cache.CollectionsTTL(), loader)
+		data, etag, source, err = h.cache.CollectionsResponse(w, r, cacheKey, ws.Settings.OGCAPI.Public, loader)
 	} else {
 		data, err = loader(r.Context())
 	}
@@ -224,12 +222,9 @@ func (h *workspaceHandler) collections(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "ServerError", "failed to encode collections")
 		return
 	}
-	if h.cache != nil {
-		etag := cache.SetHTTPHeaders(w, r, ws.Settings.OGCAPI.Public, h.cache.CollectionsTTL(), data)
-		if cache.IsNotModified(r, etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
+	if h.cache != nil && cache.IsNotModified(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Cache", strings.ToUpper(string(source)))
@@ -272,11 +267,7 @@ func (h *workspaceHandler) collection(w http.ResponseWriter, r *http.Request) {
 		Extent:      collectionExtent(layer),
 		CRS:         advertisedCRSs(layer),
 		StorageCRS:  storageCRS(layer),
-		Links: []Link{
-			{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(layer.PublicID)), Rel: "self", Type: "application/json"},
-			{Href: fmt.Sprintf("%s/collections/%s/items", base, urlPathEscape(layer.PublicID)), Rel: "items", Type: "application/geo+json"},
-			{Href: fmt.Sprintf("%s/collections/%s/queryables", base, urlPathEscape(layer.PublicID)), Rel: "http://www.opengis.net/def/rel/ogc/1.0/queryables", Type: "application/schema+json"},
-		},
+		Links:       collectionLinks(base, layer),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -297,7 +288,8 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	if h.requireAuth(w, r, ws, ws.Settings.OGCAPI.Public) {
 		return
 	}
-	if !h.validateQueryParameters(w, r, itemsQueryParameters) {
+	values := r.URL.Query()
+	if !h.validateQueryValues(w, values, itemsQueryParameters) {
 		return
 	}
 
@@ -336,7 +328,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	limit := limitDefault
-	if v := r.URL.Query().Get("limit"); v != "" {
+	if v := values.Get("limit"); v != "" {
 		li, err := strconv.Atoi(v)
 		if err != nil || li <= 0 {
 			writeErr(w, http.StatusBadRequest, "InvalidParameterValue", "limit must be a positive integer")
@@ -349,7 +341,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offset := 0
-	if v := r.URL.Query().Get("offset"); v != "" {
+	if v := values.Get("offset"); v != "" {
 		off, err := strconv.Atoi(v)
 		if err != nil || off < 0 {
 			writeErr(w, http.StatusBadRequest, "InvalidParameterValue", "offset must be a non-negative integer")
@@ -362,7 +354,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	propertiesStr := r.URL.Query().Get("properties")
+	propertiesStr := values.Get("properties")
 	var properties []string
 	for _, name := range strings.Split(propertiesStr, ",") {
 		if name = strings.TrimSpace(name); name != "" {
@@ -371,7 +363,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse bbox
-	bboxStr := r.URL.Query().Get("bbox")
+	bboxStr := values.Get("bbox")
 	var bbox *datasource.BBox
 	if bboxStr != "" {
 		b, err := query.ParseBBox(bboxStr)
@@ -389,14 +381,14 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 
 	// Parse CRS parameters. GeoJSON defaults to CRS84 regardless of the native
 	// storage CRS (OGC API - Features Part 1 and Part 2).
-	crsStr := r.URL.Query().Get("crs")
+	crsStr := values.Get("crs")
 	outSRID, err := parseAdvertisedCRS(crsStr, layer)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", err.Error())
 		return
 	}
 
-	bboxCrsStr := r.URL.Query().Get("bbox-crs")
+	bboxCrsStr := values.Get("bbox-crs")
 	bboxSRID := 4326
 	if bboxCrsStr != "" {
 		srid, err := parseAdvertisedCRS(bboxCrsStr, layer)
@@ -405,6 +397,16 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		bboxSRID = srid
+		// URI/URN BBOX coordinates follow the advertised authority axes.
+		// Legacy short forms retain traditional XY.
+		if bbox != nil && strings.Contains(bboxCrsStr, ":") && !strings.HasPrefix(strings.ToUpper(bboxCrsStr), "EPSG:") && crs.IsLatLonOrder(bboxCrsStr) {
+			bbox.MinX, bbox.MinY = bbox.MinY, bbox.MinX
+			bbox.MaxX, bbox.MaxY = bbox.MaxY, bbox.MaxX
+			if bbox.MinY > bbox.MaxY {
+				writeErr(w, http.StatusBadRequest, "InvalidParameterValue", "invalid bbox axis order")
+				return
+			}
+		}
 	}
 	if bbox != nil && bbox.MinX > bbox.MaxX && bboxSRID != 4326 {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", "an antimeridian-crossing bbox is only valid in CRS84")
@@ -412,8 +414,8 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse filter
-	filterStr := r.URL.Query().Get("filter")
-	filterLang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter-lang")))
+	filterStr := values.Get("filter")
+	filterLang := strings.ToLower(strings.TrimSpace(values.Get("filter-lang")))
 	if filterLang == "" {
 		filterLang = "cql2-text"
 	}
@@ -421,7 +423,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", "filter-lang must be cql2-text")
 		return
 	}
-	filterCrsStr := r.URL.Query().Get("filter-crs")
+	filterCrsStr := values.Get("filter-crs")
 	filterSRID := 4326
 	if filterCrsStr != "" {
 		srid, err := parseAdvertisedCRS(filterCrsStr, layer)
@@ -432,7 +434,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		filterSRID = srid
 	}
 
-	dateTimeStr := r.URL.Query().Get("datetime")
+	dateTimeStr := values.Get("datetime")
 	dateTimeSelection, err := parseDateTime(dateTimeStr, timeDimension(layer))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", err.Error())
@@ -453,8 +455,8 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse sortby
-	sortByStr := r.URL.Query().Get("sortby")
-	sortBy, err := h.parseSortBy(r)
+	sortByStr := values.Get("sortby")
+	sortBy, err := h.parseSortBy(sortByStr)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", err.Error())
 		return
@@ -472,24 +474,22 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		FilterLang: filterLang,
 		FilterCRS:  filterCrsStr,
 		DateTime:   dateTimeStr,
-		CRS:        crsStr,
+		CRS:        featureProjectionKey(layer, crsStr),
 		SortBy:     sortByStr,
 		Properties: propertiesStr,
 	})
 
-	cacheFill := h.cache.BeginFill(cache.CacheTypeFeatures, cacheKey)
 	readCache, writeCache := cache.RequestCachePolicy(r)
 	cacheEnabled = cacheEnabled && writeCache
 
 	// Try to get from cache first
 	if cacheEnabled && readCache {
-		if cached, ok := h.cache.GetFeatures(cacheKey); ok {
-			etag := cache.SetHTTPHeaders(w, r, ws.Settings.OGCAPI.Public, cacheTTL, cached)
+		if cached, etag, ok := h.cache.FeatureResponse(w, r, cacheKey, ws.Settings.OGCAPI.Public, cacheTTL); ok {
 			if cache.IsNotModified(r, etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			outCRSURI := query.CRSURIFromSRID(outSRID)
+			outCRSURI := outputURI(layer, crsStr, outSRID)
 			w.Header().Set("Content-Type", "application/geo+json")
 			w.Header().Set("Content-Crs", "<"+outCRSURI+">")
 			w.Header().Set("X-Cache", "HIT")
@@ -499,6 +499,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cacheFill := h.cache.BeginFill(cache.CacheTypeFeatures, cacheKey)
 	// Build query params
 	queryParams := datasource.QueryParams{
 		Limit:      limit + 1,
@@ -528,7 +529,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	}
 
 	base := h.workspaceBaseURL(r, ws.Name)
-	outCRSURI := query.CRSURIFromSRID(outSRID)
+	outCRSURI := outputURI(layer, crsStr, outSRID)
 	if features == nil {
 		features = make([]json.RawMessage, 0)
 	}
@@ -545,7 +546,7 @@ func (h *workspaceHandler) items(w http.ResponseWriter, r *http.Request) {
 	countCacheKey := cache.FeaturesKey(cache.FeaturesParams{
 		Workspace: ws.ID, Collection: collectionID, BBox: bboxStr, BBoxCRS: bboxCrsStr,
 		Filter: filterStr, FilterLang: filterLang, FilterCRS: filterCrsStr, DateTime: dateTimeStr,
-	}) + ":count"
+	}) + ":count" + featureProjectionKey(layer, "")
 	countTimeout := h.cfg.Paging.CountTimeoutMS
 	if countTimeout <= 0 {
 		countTimeout = 5000
@@ -648,22 +649,23 @@ func (h *workspaceHandler) item(w http.ResponseWriter, r *http.Request) {
 	featureID := pathParam(r, "featureId")
 
 	// GeoJSON defaults to CRS84, independent of storage CRS.
-	outSRID, err := parseAdvertisedCRS(r.URL.Query().Get("crs"), layer)
+	crsStr := r.URL.Query().Get("crs")
+	outSRID, err := parseAdvertisedCRS(crsStr, layer)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "InvalidParameterValue", err.Error())
 		return
 	}
-	itemCacheKey := cache.SingleFeatureKey(ws.ID, collectionID, featureID, strconv.Itoa(outSRID))
+	outCRSURI := outputURI(layer, crsStr, outSRID)
+	itemCacheKey := cache.SingleFeatureKey(ws.ID, collectionID, featureID, featureProjectionKey(layer, crsStr))
 	cacheFill := h.cache.BeginFill(cache.CacheTypeFeatures, itemCacheKey)
 	if cacheEnabled {
-		if body, ok := h.cache.GetFeatures(itemCacheKey); ok {
-			etag := cache.SetHTTPHeaders(w, r, ws.Settings.OGCAPI.Public, cacheTTL, body)
+		if body, etag, ok := h.cache.FeatureResponse(w, r, itemCacheKey, ws.Settings.OGCAPI.Public, cacheTTL); ok {
 			if cache.IsNotModified(r, etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
 			w.Header().Set("Content-Type", "application/geo+json")
-			w.Header().Set("Content-Crs", contentCRSValue(outSRID))
+			w.Header().Set("Content-Crs", "<"+outCRSURI+">")
 			w.Header().Set("X-Cache", "HIT")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)
@@ -702,7 +704,6 @@ func (h *workspaceHandler) item(w http.ResponseWriter, r *http.Request) {
 		{Href: fmt.Sprintf("%s/collections/%s", base, urlPathEscape(collectionID)), Rel: "collection", Type: "application/json"},
 	}
 
-	outCRSURI := query.CRSURIFromSRID(outSRID)
 	body, err := json.Marshal(featureMap)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "ServerError", "failed to process feature")
@@ -793,8 +794,7 @@ func (h *workspaceHandler) workspaceBaseURL(r *http.Request, wsName string) stri
 	return strings.TrimRight(h.cfg.Server.UrlBase, "/") + h.cfg.Server.BasePath + "/workspaces/" + urlPathEscape(wsName) + "/ogc"
 }
 
-func (h *workspaceHandler) parseSortBy(r *http.Request) ([]datasource.SortField, error) {
-	v := r.URL.Query().Get("sortby")
+func (h *workspaceHandler) parseSortBy(v string) ([]datasource.SortField, error) {
 	if v == "" {
 		return nil, nil
 	}

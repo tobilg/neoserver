@@ -1,3 +1,7 @@
+import { preferredGrid } from "./grid";
+import { estimateTileCacheJob } from "@/api/generated/projections/projections";
+import type { TileCacheUsage } from "@/api/generated/models";
+import { formatBytes } from "@/lib/format";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -59,13 +63,16 @@ const jobSchema = {
 };
 export function TileJobDialog({
   workspace,
+  usage,
   onClose,
 }: {
   workspace: string;
+  usage?: TileCacheUsage;
   onClose: () => void;
 }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState(initial);
+  const [gridEdited, setGridEdited] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -80,6 +87,20 @@ export function TileJobDialog({
   const grid = sets.data?.tile_matrix_sets?.find(
     (set) => set.id === value?.tile_matrix_set,
   );
+  const levels = grid?.tileMatrices.map((level) => level.id) ?? [];
+  const estimate = useMutation({
+    meta: { suppressErrorToast: true },
+    mutationFn: async (request: {
+      draft: string;
+      value: TileCacheJobRequest;
+    }) => estimateTileCacheJob(workspace, request.value),
+  });
+  const same = estimate.variables?.draft === draft;
+  const preview = same ? estimate.data : undefined;
+  const avg =
+    usage?.entry_count && usage.size_bytes
+      ? usage.size_bytes / usage.entry_count
+      : 0;
   const resources =
     value?.tile_type === "vector"
       ? catalog.resources.filter((resource) => resource.kind === "feature")
@@ -122,7 +143,13 @@ export function TileJobDialog({
     setError(message);
     if (message) return;
     if (value.operation === "truncate") setConfirm(true);
-    else create.mutate(value);
+    else if (preview)
+      create.mutate({
+        ...value,
+        grid_digest: preview.grid_digest,
+        transform_revision: preview.transform_revision,
+      });
+    else estimate.mutate({ draft, value });
   }
   const readError = catalog.error || sets.error;
   return (
@@ -149,7 +176,18 @@ export function TileJobDialog({
           }}
         />
         <ObjectEditor
-          schema={jobSchema}
+          schema={
+            grid && value?.operation !== "truncate"
+              ? {
+                  ...jobSchema,
+                  properties: Object.fromEntries(
+                    Object.entries(jobSchema.properties).filter(
+                      ([key]) => key !== "min_zoom" && key !== "max_zoom",
+                    ),
+                  ),
+                }
+              : jobSchema
+          }
           draft={draft}
           label="Tile-cache job"
           disabled={create.isPending || confirm}
@@ -163,6 +201,37 @@ export function TileJobDialog({
                   "All resources is only available when truncating. Choose one resource to seed or reseed.",
                 );
               } else setNote("");
+              if (
+                parsed.tile_matrix_set !== value?.tile_matrix_set ||
+                parsed.min_zoom !== value?.min_zoom ||
+                parsed.max_zoom !== value?.max_zoom
+              )
+                setGridEdited(true);
+              else if (
+                !gridEdited &&
+                parsed.operation !== "truncate" &&
+                parsed.resource !== value?.resource
+              ) {
+                const selected = catalog.resources.find(
+                  (r) => r.public_id === parsed.resource,
+                );
+                const preferred = preferredGrid(
+                  sets.data?.tile_matrix_sets ?? [],
+                  selected && "projection" in selected
+                    ? selected.projection
+                    : undefined,
+                );
+                if (preferred) parsed.tile_matrix_set = preferred.id;
+              }
+              if (parsed.tile_matrix_set !== value?.tile_matrix_set) {
+                const matrices = sets.data?.tile_matrix_sets?.find(
+                  (grid) => grid.id === parsed.tile_matrix_set,
+                )?.tileMatrices;
+                if (matrices?.length) {
+                  parsed.min_zoom = Number(matrices[0].id);
+                  parsed.max_zoom = Number(matrices[matrices.length - 1].id);
+                }
+              }
               if (parsed.tile_type !== value?.tile_type)
                 parsed.format =
                   parsed.tile_type === "map"
@@ -196,6 +265,42 @@ export function TileJobDialog({
             })),
           }}
         />
+        {grid && value?.operation !== "truncate" && (
+          <fieldset
+            className="flex flex-wrap gap-3"
+            disabled={create.isPending}
+          >
+            {(["min_zoom", "max_zoom"] as const).map((key) => (
+              <label key={key} className="grid gap-1 text-sm">
+                {key === "min_zoom" ? "Minimum zoom" : "Maximum zoom"}
+                <NativeSelect
+                  value={value?.[key] ?? ""}
+                  onChange={(event) => {
+                    setGridEdited(true);
+                    setDraft(
+                      JSON.stringify(
+                        { ...value, [key]: Number(event.target.value) },
+                        null,
+                        2,
+                      ),
+                    );
+                    setError("");
+                  }}
+                >
+                  {levels.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            ))}
+            <p className="w-full text-xs text-muted-foreground">
+              Uses the data extent unless you enter bounds. Only published
+              levels in this range are included.
+            </p>
+          </fieldset>
+        )}
         {note && (
           <p role="status" className="text-sm text-muted-foreground">
             {note}
@@ -289,7 +394,14 @@ export function TileJobDialog({
                   <option value="EPSG:3857">
                     EPSG:3857 (Web Mercator metres)
                   </option>
-                  {!["CRS84", "EPSG:3857"].includes(value.bounds.crs) && (
+                  {grid &&
+                    grid.id !== "WebMercatorQuad" &&
+                    grid.id !== "WorldCRS84Quad" && (
+                      <option value={grid.crs}>{grid.crs}</option>
+                    )}
+                  {!["CRS84", "EPSG:3857", grid?.crs].includes(
+                    value.bounds.crs,
+                  ) && (
                     <option value={value.bounds.crs}>{value.bounds.crs}</option>
                   )}
                 </NativeSelect>
@@ -302,6 +414,56 @@ export function TileJobDialog({
             {error}
           </p>
         )}
+        {same && (
+          <QueryError
+            error={estimate.error}
+            context="Estimate failed. Check the resource extent and zoom range."
+          />
+        )}
+        {preview && (
+          <section
+            aria-label="Tile estimate"
+            className="space-y-2 rounded-md border p-3 text-sm"
+          >
+            <p role="status">
+              {preview.total_tiles.toLocaleString()} tiles · {grid?.id}
+            </p>
+            <p>Grid bounds {preview.bounds.join(", ")}</p>
+            <p>
+              {preview.levels
+                .map(
+                  (l) => "Level " + l.zoom + " · " + l.tiles.toLocaleString(),
+                )
+                .join(" / ")}
+            </p>
+            <p>
+              {avg
+                ? "Approximate storage " +
+                  formatBytes(avg * preview.total_tiles) +
+                  " at the current workspace average"
+                : "Storage estimate unavailable"}{" "}
+              ·{" "}
+              {usage?.quota_bytes
+                ? "Workspace quota " + formatBytes(usage.quota_bytes)
+                : "Workspace quota inherited"}
+            </p>
+            {usage?.remaining_bytes !== undefined &&
+              avg * preview.total_tiles > usage.remaining_bytes && (
+                <p className="text-warning">
+                  This estimate exceeds available space. Older entries may be
+                  evicted.
+                </p>
+              )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={create.isPending}
+              onClick={() => estimate.reset()}
+            >
+              Refresh estimate
+            </Button>
+          </section>
+        )}
         <QueryError error={create.error} context="Job creation failed" />
         <DialogFooter>
           <Button variant="outline" disabled={create.isPending} onClick={close}>
@@ -310,13 +472,18 @@ export function TileJobDialog({
           <Button
             disabled={
               create.isPending ||
+              estimate.isPending ||
               Boolean(readError) ||
               catalog.isLoading ||
               sets.isLoading
             }
             onClick={submit}
           >
-            Start job
+            {estimate.isPending
+              ? "Estimating…"
+              : value?.operation === "truncate" || preview
+                ? "Start job"
+                : "Estimate tiles"}
           </Button>
         </DialogFooter>
         <ConfirmDialog

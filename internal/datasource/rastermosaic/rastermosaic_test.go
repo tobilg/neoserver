@@ -64,3 +64,22 @@ func TestMosaicDiscoveryRenderingAndDimensionSelection(t *testing.T) {
 		t.Fatal("expected per-render granule limit error")
 	}
 }
+
+func TestProjectedSelectionBeforeGranuleLimit(t *testing.T) {
+	d := &DataSource{info: &datasource.CoverageInfo{CRS: "EPSG:7791", SRID: 7791, ResolutionX: 1, ResolutionY: -1}, granules: []granule{
+		{bounds: [4]float64{499000, 4982000, 501000, 4984000}},
+		{bounds: [4]float64{501000, 4982000, 503000, 4984000}},
+	}}
+	selected, err := d.selectGranules(datasource.CoverageRenderRequest{TargetCRS: "EPSG:4326", BBox: [4]float64{8.999, 44.999, 9.001, 45.001}}, 1)
+	if err != nil || len(selected) != 1 || selected[0].bounds != d.granules[0].bounds {
+		t.Fatalf("%v %v", selected, err)
+	}
+}
+
+func TestNativePolarMosaicSelection(t *testing.T) {
+	d := &DataSource{info: &datasource.CoverageInfo{CRS: "http://www.opengis.net/def/crs/EPSG/0/3413", SRID: 3413}, granules: []granule{{bounds: [4]float64{0, 0, 100, 100}}, {bounds: [4]float64{100, 0, 200, 100}}}}
+	selected, err := d.selectGranules(datasource.CoverageRenderRequest{TargetCRS: "EPSG:3413", BBox: [4]float64{1, 1, 99, 99}}, 1)
+	if err != nil || len(selected) != 1 || selected[0].bounds != d.granules[0].bounds {
+		t.Fatalf("%v %v", selected, err)
+	}
+}

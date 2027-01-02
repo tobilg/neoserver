@@ -1,3 +1,4 @@
+import { ProjectionPicker } from "@/features/projections/ProjectionPicker";
 import { useState } from "react";
 import { scrollHorizontally } from "@/lib/keyboard-scroll";
 import type { ImportJob, ImportPlan } from "@/api/generated/models";
@@ -39,7 +40,13 @@ export function ImportPlanEditor({
     properties: Object.fromEntries(
       Object.entries(
         formSchemas.ImportPlan.properties?.layers.items?.properties ?? {},
-      ).filter(([name]) => name !== "source_layer" && name !== "fields"),
+      ).filter(
+        ([name]) =>
+          name !== "confirm_source_override" &&
+          name !== "target_crs" &&
+          name !== "source_layer" &&
+          name !== "fields",
+      ),
     ),
     required: ["public_id", "enabled", "public"],
   };
@@ -59,6 +66,18 @@ export function ImportPlanEditor({
     if (new Set(ids).size !== ids.length)
       errors.push("Public IDs must be unique within this import.");
     for (const layer of output.layers) {
+      const detected = job.discovery?.layers?.find(
+        (item) => item.name === layer.source_layer,
+      )?.srid;
+      if (
+        detected &&
+        layer.source_srid &&
+        layer.source_srid !== detected &&
+        !layer.confirm_source_override
+      )
+        errors.push(
+          `${layer.source_layer} requires confirmation to override EPSG:${detected}.`,
+        );
       if (
         [...catalog.publications, ...catalog.groups].some(
           (item) => item.public_id === layer.public_id,
@@ -198,7 +217,64 @@ export function ImportPlanEditor({
                       layers: plan.layers.map((old, i) =>
                         // SchemaFields returns the full draft, including removals;
                         // merging old values back would undo clearing optional fields.
-                        i === index ? (next as unknown as typeof old) : old,
+                        i === index
+                          ? {
+                              ...(next as unknown as typeof old),
+                              confirm_source_override:
+                                next.source_srid === old.source_srid
+                                  ? old.confirm_source_override
+                                  : undefined,
+                            }
+                          : old,
+                      ),
+                    })
+                  }
+                />
+                {source?.srid &&
+                layer.source_srid &&
+                source.srid !== layer.source_srid ? (
+                  <div className="space-y-2 rounded-md border p-3 text-sm">
+                    <p>
+                      Detected EPSG:{source.srid}. Declaring EPSG:
+                      {layer.source_srid} changes how coordinates are
+                      interpreted before any conversion.
+                    </p>
+                    {source.native_extent && (
+                      <p>
+                        Source extent from ({source.native_extent.min_x},{" "}
+                        {source.native_extent.min_y}) to (
+                        {source.native_extent.max_x},{" "}
+                        {source.native_extent.max_y})
+                      </p>
+                    )}
+                    <SwitchRow
+                      label={`Override the detected CRS for ${layer.source_layer}`}
+                      checked={!!layer.confirm_source_override}
+                      onCheckedChange={(checked) =>
+                        change({
+                          ...plan,
+                          layers: plan.layers.map((item, i) =>
+                            index === i
+                              ? { ...item, confirm_source_override: checked }
+                              : item,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                ) : null}
+                <ProjectionPicker
+                  workspace={workspace}
+                  source={layer.target_srid || layer.source_srid || 0}
+                  value={layer.target_crs}
+                  disabled={busy || excluded.has(layer.source_layer)}
+                  onChange={(code) =>
+                    change({
+                      ...plan,
+                      layers: plan.layers.map((item, i) =>
+                        index === i
+                          ? { ...item, target_crs: code || undefined }
+                          : item,
                       ),
                     })
                   }

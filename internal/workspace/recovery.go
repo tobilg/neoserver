@@ -76,6 +76,8 @@ func (r *Registry) reopen(ctx context.Context, workspaceID, id string) {
 		return
 	}
 	candidate := snapshotService(svc)
+	revision := ws.CapabilitiesRevision()
+	checks := r.compiler(ws, cloneMetadata(ws.projectionSettings))
 	r.mu.RUnlock()
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -87,9 +89,13 @@ func (r *Registry) reopen(ctx context.Context, workspaceID, id string) {
 	candidate.install(ds)
 	original := cloneMetadata(candidate.Layers)
 	quarantineInvalidSQLViews(ctx, candidate)
+	if err := checks.service(ctx, candidate); err != nil {
+		_ = ds.Close()
+		return
+	}
 	r.mu.Lock()
 	// Deletion, quiescing, and layer edits can proceed during preparation.
-	if ctx.Err() != nil || r.workspacesByID[workspaceID] != ws || ws.Services[id] != svc || r.quiescedServices[id] || svc.backend() != nil || !svc.Enabled || !reflect.DeepEqual(original, svc.Layers) {
+	if ctx.Err() != nil || r.workspacesByID[workspaceID] != ws || ws.Services[id] != svc || ws.CapabilitiesRevision() != revision || r.quiescedServices[id] || svc.backend() != nil || !svc.Enabled || !reflect.DeepEqual(original, svc.Layers) {
 		r.mu.Unlock()
 		_ = ds.Close()
 		return
@@ -101,6 +107,8 @@ func (r *Registry) reopen(ctx context.Context, workspaceID, id string) {
 		return
 	}
 	svc.install(ds)
+	svc.publishPlans(candidate)
+	r.rebuildGroups(ws)
 	ws.TileRevision++
 	r.mu.Unlock()
 	r.invalidateWorkspaceCache(workspaceID)

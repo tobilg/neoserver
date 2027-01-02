@@ -639,5 +639,6 @@ func getSchemas() openapi3.Schemas {
 		schemas[name] = schema
 	}
 	archiveSchemas(schemas)
+	projectionSchemas(schemas)
 	return schemas
 }

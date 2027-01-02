@@ -9,10 +9,47 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/store"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
+
+// Keep storage windows and tuple order in raster column/row order. Only
+// CRS coordinate tuples, including offset vectors, use authority order.
+func swapCoverageAxes(info *datasource.CoverageInfo) bool {
+	d, err := crs.Resolve(info.CRS)
+	return err == nil && d.SwapXY
+}
+
+func wireEnvelope(info *datasource.CoverageInfo) ([2]string, [4]float64) {
+	labels, b := info.AxisLabels, info.Envelope
+	if swapCoverageAxes(info) {
+		labels[0], labels[1] = labels[1], labels[0]
+		b = [4]float64{b[1], b[0], b[3], b[2]}
+	}
+	return labels, b
+}
+
+func wireSpatialAxes(info *datasource.CoverageInfo, axes []datasource.CoverageAxis) []datasource.CoverageAxis {
+	if !swapCoverageAxes(info) {
+		return axes
+	}
+	x, y := -1, -1
+	for i, a := range axes {
+		switch a.Kind {
+		case datasource.CoverageAxisSpatialX:
+			x = i
+		case datasource.CoverageAxisSpatialY:
+			y = i
+		}
+	}
+	if x >= 0 && y > x {
+		axes = append([]datasource.CoverageAxis(nil), axes...)
+		axes[x], axes[y] = axes[y], axes[x]
+	}
+	return axes
+}
 
 func capabilitiesXML(version, endpoint, title, abstract string, coverages []*workspace.Coverage, coverageInfo map[string]*datasource.CoverageInfo, capabilities capabilityRegistry) []byte {
 	ns := "http://www.opengis.net/wcs/2.1"
@@ -69,7 +106,8 @@ func capabilitiesXML(version, endpoint, title, abstract string, coverages []*wor
 		}
 		fmt.Fprintf(&b, `<wcs:CoverageSummary><wcs:CoverageId>%s</wcs:CoverageId><wcs:CoverageSubtype>%s</wcs:CoverageSubtype>`, escape(coverage.PublicID), subtype)
 		if info := coverageInfo[coverage.PublicID]; info != nil && info.CRS != "" {
-			fmt.Fprintf(&b, `<ows:BoundingBox crs="%s" dimensions="2"><ows:LowerCorner>%s %s</ows:LowerCorner><ows:UpperCorner>%s %s</ows:UpperCorner></ows:BoundingBox>`, escape(info.CRS), number(info.Envelope[0]), number(info.Envelope[1]), number(info.Envelope[2]), number(info.Envelope[3]))
+			_, bounds := wireEnvelope(info)
+			fmt.Fprintf(&b, `<ows:BoundingBox crs="%s" dimensions="2"><ows:LowerCorner>%s %s</ows:LowerCorner><ows:UpperCorner>%s %s</ows:UpperCorner></ows:BoundingBox>`, escape(info.CRS), number(bounds[0]), number(bounds[1]), number(bounds[2]), number(bounds[3]))
 		}
 		b.WriteString(`</wcs:CoverageSummary>`)
 	}
@@ -127,13 +165,14 @@ func descriptorEnvelope11(info *datasource.CoverageInfo, descriptor *datasource.
 	if descriptor == nil || len(descriptor.Axes) <= 2 {
 		return envelope11(info, datasource.CoverageWindow{Width: info.Width, Height: info.Height})
 	}
+	axes := wireSpatialAxes(info, descriptor.Axes)
 	labels := make([]string, 0, len(descriptor.Axes))
 	var b strings.Builder
-	for _, axis := range descriptor.Axes {
+	for _, axis := range axes {
 		labels = append(labels, axis.Label)
 	}
 	fmt.Fprintf(&b, `<cis:envelope srsName="%s" axisLabels="%s" srsDimension="%d">`, escape(descriptorCRS(descriptor)), escape(strings.Join(labels, " ")), len(labels))
-	for _, axis := range descriptor.Axes {
+	for _, axis := range axes {
 		low, high := descriptorAxisBounds(info, axis)
 		fmt.Fprintf(&b, `<cis:axisExtent axisLabel="%s" uomLabel="%s" lowerBound="%s" upperBound="%s"/>`, escape(axis.Label), escape(axisUOM(axis)), escape(low), escape(high))
 	}
@@ -145,15 +184,16 @@ func descriptorDomainSet11(info *datasource.CoverageInfo, descriptor *datasource
 	if descriptor == nil || len(descriptor.Axes) <= 2 {
 		return domainSet11(info, datasource.CoverageWindow{Width: info.Width, Height: info.Height})
 	}
+	axes := wireSpatialAxes(info, descriptor.Axes)
 	labels := make([]string, 0, len(descriptor.Axes))
 	indexes := make([]string, 0, len(descriptor.Axes))
-	for index, axis := range descriptor.Axes {
-		labels = append(labels, axis.Label)
+	for index := range descriptor.Axes {
+		labels = append(labels, axes[index].Label)
 		indexes = append(indexes, indexAxisLabel(index))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<cis:domainSet><cis:generalGrid srsName="%s" axisLabels="%s">`, escape(descriptorCRS(descriptor)), escape(strings.Join(labels, " ")))
-	for _, axis := range descriptor.Axes {
+	for _, axis := range axes {
 		low, high := descriptorAxisBounds(info, axis)
 		if axis.Regular {
 			fmt.Fprintf(&b, `<cis:regularAxis axisLabel="%s" uomLabel="%s" lowerBound="%s" upperBound="%s" resolution="%s"/>`, escape(axis.Label), escape(axisUOM(axis)), escape(low), escape(high), escape(axisResolution(axis)))
@@ -316,7 +356,8 @@ func coverageDescription20(coverage *workspace.Coverage, info *datasource.Covera
 	subtype := wcs20CoverageSubtype(coverage)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><wcs:CoverageDescriptions xmlns:wcs="http://www.opengis.net/wcs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:gmlcov="http://www.opengis.net/gmlcov/1.0" xmlns:swe="http://www.opengis.net/swe/2.0"><wcs:CoverageDescription gml:id="` + escape(coverage.PublicID) + `">`)
-	fmt.Fprintf(&b, `<gml:boundedBy><gml:Envelope srsName="%s" axisLabels="%s %s" srsDimension="2"><gml:lowerCorner>%s %s</gml:lowerCorner><gml:upperCorner>%s %s</gml:upperCorner></gml:Envelope></gml:boundedBy><wcs:CoverageId>%s</wcs:CoverageId>`, escape(info.CRS), escape(info.AxisLabels[0]), escape(info.AxisLabels[1]), number(info.Envelope[0]), number(info.Envelope[1]), number(info.Envelope[2]), number(info.Envelope[3]), escape(coverage.PublicID))
+	labels, bounds := wireEnvelope(info)
+	fmt.Fprintf(&b, `<gml:boundedBy><gml:Envelope srsName="%s" axisLabels="%s %s" srsDimension="2"><gml:lowerCorner>%s %s</gml:lowerCorner><gml:upperCorner>%s %s</gml:upperCorner></gml:Envelope></gml:boundedBy><wcs:CoverageId>%s</wcs:CoverageId>`, escape(info.CRS), escape(labels[0]), escape(labels[1]), number(bounds[0]), number(bounds[1]), number(bounds[2]), number(bounds[3]), escape(coverage.PublicID))
 	b.WriteString(domainSet20(info, datasource.CoverageWindow{Width: info.Width, Height: info.Height}, coverage.PublicID, subtype))
 	b.WriteString(rangeType20(coverage, info))
 	fmt.Fprintf(&b, `<wcs:ServiceParameters><wcs:CoverageSubtype>%s</wcs:CoverageSubtype><wcs:nativeFormat>image/tiff</wcs:nativeFormat></wcs:ServiceParameters></wcs:CoverageDescription></wcs:CoverageDescriptions>`, subtype)
@@ -361,7 +402,12 @@ func domainSet20(info *datasource.CoverageInfo, w datasource.CoverageWindow, idP
 	}
 	ox := info.OriginX + (float64(w.XOff)+.5)*info.ResolutionX
 	oy := info.OriginY + (float64(w.YOff)+.5)*info.ResolutionY
-	return fmt.Sprintf(`<gml:domainSet><gml:RectifiedGrid dimension="2" gml:id="%s_grid"><gml:limits><gml:GridEnvelope><gml:low>%d %d</gml:low><gml:high>%d %d</gml:high></gml:GridEnvelope></gml:limits><gml:axisLabels>%s %s</gml:axisLabels><gml:origin><gml:Point gml:id="%s_origin" srsName="%s"><gml:pos>%s %s</gml:pos></gml:Point></gml:origin><gml:offsetVector srsName="%s">%s 0</gml:offsetVector><gml:offsetVector srsName="%s">0 %s</gml:offsetVector></gml:RectifiedGrid></gml:domainSet>`, escape(idPrefix), w.GridLowX, w.GridLowY, w.GridLowX+w.Width-1, w.GridLowY+w.Height-1, escape(info.AxisLabels[0]), escape(info.AxisLabels[1]), escape(idPrefix), escape(info.CRS), number(ox), number(oy), escape(info.CRS), number(info.ResolutionX), escape(info.CRS), number(info.ResolutionY))
+	dx, dy := number(info.ResolutionX)+" 0", "0 "+number(info.ResolutionY)
+	if swapCoverageAxes(info) {
+		ox, oy = oy, ox
+		dx, dy = "0 "+number(info.ResolutionX), number(info.ResolutionY)+" 0"
+	}
+	return fmt.Sprintf(`<gml:domainSet><gml:RectifiedGrid dimension="2" gml:id="%s_grid"><gml:limits><gml:GridEnvelope><gml:low>%d %d</gml:low><gml:high>%d %d</gml:high></gml:GridEnvelope></gml:limits><gml:axisLabels>%s %s</gml:axisLabels><gml:origin><gml:Point gml:id="%s_origin" srsName="%s"><gml:pos>%s %s</gml:pos></gml:Point></gml:origin><gml:offsetVector srsName="%s">%s</gml:offsetVector><gml:offsetVector srsName="%s">%s</gml:offsetVector></gml:RectifiedGrid></gml:domainSet>`, escape(idPrefix), w.GridLowX, w.GridLowY, w.GridLowX+w.Width-1, w.GridLowY+w.Height-1, escape(info.AxisLabels[0]), escape(info.AxisLabels[1]), escape(idPrefix), escape(info.CRS), number(ox), number(oy), escape(info.CRS), dx, escape(info.CRS), dy)
 }
 
 func domainSet11(info *datasource.CoverageInfo, w datasource.CoverageWindow) string {
@@ -386,9 +432,14 @@ func domainSet11(info *datasource.CoverageInfo, w datasource.CoverageWindow) str
 		labels[i] = a.label
 		indexes[i] = a.index
 	}
+	spatial := active
+	if len(active) == 2 && swapCoverageAxes(info) {
+		labels[0], labels[1] = labels[1], labels[0]
+		spatial = []axis{active[1], active[0]}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<cis:domainSet><cis:generalGrid srsName="%s" axisLabels="%s">`, escape(info.CRS), escape(strings.Join(labels, " ")))
-	for _, a := range active {
+	for _, a := range spatial {
 		low := a.origin + (float64(a.off)+.5)*a.resolution
 		high := a.origin + (float64(a.off+a.size)-.5)*a.resolution
 		lo, hi := minmaxFloat(low, high)
@@ -413,7 +464,13 @@ func envelope11(info *datasource.CoverageInfo, w datasource.CoverageWindow) stri
 	y2 := info.OriginY + float64(w.YOff+w.Height)*info.ResolutionY
 	minX, maxX := minmaxFloat(x1, x2)
 	minY, maxY := minmaxFloat(y1, y2)
-	return fmt.Sprintf(`<cis:envelope srsName="%s" axisLabels="%s %s" srsDimension="2"><cis:axisExtent axisLabel="%s" uomLabel="1" lowerBound="%s" upperBound="%s"/><cis:axisExtent axisLabel="%s" uomLabel="1" lowerBound="%s" upperBound="%s"/></cis:envelope>`, escape(info.CRS), escape(info.AxisLabels[0]), escape(info.AxisLabels[1]), escape(info.AxisLabels[0]), number(minX), number(maxX), escape(info.AxisLabels[1]), number(minY), number(maxY))
+	labels := info.AxisLabels
+	if swapCoverageAxes(info) {
+		labels[0], labels[1] = labels[1], labels[0]
+		minX, minY = minY, minX
+		maxX, maxY = maxY, maxX
+	}
+	return fmt.Sprintf(`<cis:envelope srsName="%s" axisLabels="%s %s" srsDimension="2"><cis:axisExtent axisLabel="%s" uomLabel="1" lowerBound="%s" upperBound="%s"/><cis:axisExtent axisLabel="%s" uomLabel="1" lowerBound="%s" upperBound="%s"/></cis:envelope>`, escape(info.CRS), escape(labels[0]), escape(labels[1]), escape(labels[0]), number(minX), number(maxX), escape(labels[1]), number(minY), number(maxY))
 }
 
 func rangeSet(raster *datasource.CoverageRaster, cid string) string {

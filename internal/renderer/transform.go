@@ -4,16 +4,18 @@ package renderer
 import (
 	"math"
 
+	"github.com/tobilg/neoserver/internal/projection"
 	"github.com/tobilg/neoserver/internal/query"
 )
 
 // Transform handles coordinate transformations between map and pixel coordinates.
 type Transform struct {
-	bbox   query.BBox
-	width  int
-	height int
-	scaleX float64
-	scaleY float64
+	bbox             query.BBox
+	width            int
+	height           int
+	scaleX           float64
+	scaleY           float64
+	scaleDenominator float64
 }
 
 // NewTransform creates a new coordinate transformer.
@@ -59,10 +61,28 @@ func (t *Transform) PixelSize() float64 {
 	return (1.0/t.scaleX + 1.0/t.scaleY) / 2.0
 }
 
-// ScaleDenominator calculates the map scale denominator.
-// Assumes the CRS is in meters (e.g., EPSG:3857).
-// For geographic CRS (EPSG:4326), this is an approximation.
+// NewTransformForCRS uses linear metres per unit or the equatorial
+// metres per degree supplied by the resolved geographic CRS.
+func NewTransformForCRS(bbox query.BBox, width, height int, d projection.Descriptor) *Transform {
+	t := NewTransform(bbox, width, height)
+	t.scaleDenominator = t.PixelSize() * d.MetresPerUnit / 0.00028
+	return t
+}
+
+// NewGridTransform uses a validated matrix scale for all its tiles,
+// including padded metatiles with a different extent.
+func NewGridTransform(bbox query.BBox, width, height int, scale float64) *Transform {
+	t := NewTransform(bbox, width, height)
+	t.scaleDenominator = scale
+	return t
+}
+
+// ScaleDenominator retains the geographic approximation only for callers
+// of NewTransform without CRS metadata.
 func (t *Transform) ScaleDenominator() float64 {
+	if t.scaleDenominator > 0 {
+		return t.scaleDenominator
+	}
 	// Standard pixel size is 0.28mm (OGC standard)
 	standardPixelSize := 0.00028 // in meters
 

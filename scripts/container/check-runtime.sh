@@ -16,7 +16,10 @@ test ! -e /usr/bin/python3
 test ! -e /usr/bin/java
 gdalinfo --version
 ogrinfo --formats >/dev/null
-projinfo EPSG:4326 >/dev/null
+# Verify the packaged horizontal catalog without enabling network access.
+for srid in 4326 3857 2154 3035 7791 25832 27700; do
+  PROJ_NETWORK=OFF projinfo "EPSG:$srid" >/dev/null
+done
 # PROJ's help intentionally exits 1. Require its usage text, not a loader error.
 help=$(projsync --help 2>&1) || test "$?" -eq 1
 case "$help" in *usage:*projsync*) ;; *) printf '%s\n' "$help" >&2; exit 1;; esac

@@ -127,6 +127,7 @@ func DefaultConfig() Config {
 // CacheEntry carries the value and enough identity to clean the invalidation
 // index when Ristretto expires, evicts, rejects, or deletes it.
 type CacheEntry struct {
+	validator  atomic.Pointer[string]
 	epoch      *cacheEpoch
 	Value      []byte
 	Kind       CacheType
@@ -371,18 +372,26 @@ func (m *Manager) SetCapabilities(key string, value []byte, tokens ...FillToken)
 
 // GetCollections retrieves cached collections response.
 func (m *Manager) GetCollections(key string) ([]byte, bool) {
-	if !m.config.Enabled || !m.config.Collections.Enabled || m.collections == nil {
+	entry := m.getCollectionsEntry(key)
+	if entry == nil {
 		return nil, false
+	}
+	return entry.Value, true
+}
+
+func (m *Manager) getCollectionsEntry(key string) *CacheEntry {
+	if !m.config.Enabled || !m.config.Collections.Enabled || m.collections == nil {
+		return nil
 	}
 
 	entry, found := m.collections.Get(key)
 	if !found || !currentEntry(entry) {
 		atomic.AddInt64(&m.colMisses, 1)
-		return nil, false
+		return nil
 	}
 
 	atomic.AddInt64(&m.colHits, 1)
-	return entry.Value, true
+	return entry
 }
 
 // SetCollections stores a collections response in cache.
@@ -396,18 +405,26 @@ func (m *Manager) SetCollections(key string, value []byte, tokens ...FillToken) 
 
 // GetFeatures retrieves cached feature query results.
 func (m *Manager) GetFeatures(key string) ([]byte, bool) {
-	if !m.config.Enabled || !m.config.Features.Enabled || m.features == nil {
+	entry := m.getFeaturesEntry(key)
+	if entry == nil {
 		return nil, false
+	}
+	return entry.Value, true
+}
+
+func (m *Manager) getFeaturesEntry(key string) *CacheEntry {
+	if !m.config.Enabled || !m.config.Features.Enabled || m.features == nil {
+		return nil
 	}
 
 	entry, found := m.features.Get(key)
 	if !found || !currentEntry(entry) {
 		atomic.AddInt64(&m.featMisses, 1)
-		return nil, false
+		return nil
 	}
 
 	atomic.AddInt64(&m.featHits, 1)
-	return entry.Value, true
+	return entry
 }
 
 // SetFeatures stores feature query results in cache.
@@ -549,10 +566,14 @@ func (m *Manager) LoadCount(ctx context.Context, key string, loader func(context
 // LoadBytes coalesces concurrent misses while leaving admission best-effort.
 // A successfully loaded value is returned even if Ristretto rejects the write.
 func (m *Manager) LoadBytes(ctx context.Context, kind CacheType, key string, ttl time.Duration, loader func(context.Context) ([]byte, error)) ([]byte, LoadSource, error) {
-	token := m.BeginFill(kind, key)
 	if value, ok := m.getBytes(kind, key); ok {
 		return value, LoadSourceHit, nil
 	}
+	return m.loadBytesMiss(ctx, kind, key, ttl, loader)
+}
+
+func (m *Manager) loadBytesMiss(ctx context.Context, kind CacheType, key string, ttl time.Duration, loader func(context.Context) ([]byte, error)) ([]byte, LoadSource, error) {
+	token := m.BeginFill(kind, key)
 	load := func() (any, error) {
 		if value, ok := m.getBytes(kind, key); ok {
 			return value, nil

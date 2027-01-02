@@ -108,9 +108,17 @@ func TestWCSSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before, err := s.GetCapabilitiesRevision(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := WCSSettings{Enabled: true, Public: true, Title: "WCS", MaxCells: 100, MaxOutputBytes: 2048, ProcessingTimeoutMS: 500}
 	if err := s.UpdateWCSSettings(ctx, ws.ID, want); err != nil {
 		t.Fatal(err)
+	}
+	after, err := s.GetCapabilitiesRevision(ctx, ws.ID)
+	if err != nil || after != before+1 {
+		t.Fatalf("revision before=%d after=%d err=%v", before, after, err)
 	}
 	got, err := s.GetWCSSettings(ctx, ws.ID)
 	if err != nil {

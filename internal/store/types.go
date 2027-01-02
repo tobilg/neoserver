@@ -132,6 +132,7 @@ type TileCacheParameterPolicy struct {
 
 // Layer represents a published feature type from a service.
 type Layer struct {
+	TargetCRS     string         `json:"target_crs,omitempty"`
 	ID            string         `json:"id"`
 	ServiceID     string         `json:"service_id"`
 	SourceLayer   string         `json:"source_layer"`
@@ -218,6 +219,7 @@ type UpdateLayerGroupInput struct {
 
 // Coverage is a published WCS coverage backed by a raster source.
 type Coverage struct {
+	TargetCRS            string               `json:"target_crs,omitempty"`
 	ID                   string               `json:"id"`
 	WorkspaceID          string               `json:"workspace_id"`
 	ServiceID            string               `json:"service_id"`
@@ -565,6 +567,8 @@ type UpdateServiceInput struct {
 
 // CreateLayerInput contains the fields for creating a new layer.
 type CreateLayerInput struct {
+	ExpectedRevision    int64                     `json:"-"` // optional guard for operations validated against a workspace snapshot
+	TargetCRS           string                    `json:"target_crs,omitempty"`
 	ServiceID           string                    `json:"service_id"`
 	SourceLayer         string                    `json:"source_layer"`
 	PublicID            string                    `json:"public_id"`
@@ -586,6 +590,8 @@ type CreateLayerInput struct {
 
 // CreateCoverageInput contains immutable source identity and publish metadata.
 type CreateCoverageInput struct {
+	ExpectedRevision     int64                `json:"-"` // optional guard for operations validated against a workspace snapshot
+	TargetCRS            string               `json:"target_crs,omitempty"`
 	WorkspaceID          string               `json:"workspace_id,omitempty"`
 	ServiceID            string               `json:"service_id"`
 	SourceCoverage       string               `json:"source_coverage"`
@@ -607,6 +613,8 @@ type CreateCoverageInput struct {
 
 // UpdateCoverageInput contains mutable coverage publication metadata.
 type UpdateCoverageInput struct {
+	ExpectedRevision     int64                `json:"-"` // optional guard for operations validated against a workspace snapshot
+	TargetCRS            *string              `json:"target_crs,omitempty"`
 	PublicID             *string              `json:"public_id,omitempty"`
 	Title                *string              `json:"title,omitempty"`
 	Description          *string              `json:"description,omitempty"`
@@ -626,6 +634,8 @@ type UpdateCoverageInput struct {
 
 // UpdateLayerInput contains the fields for updating a layer.
 type UpdateLayerInput struct {
+	ExpectedRevision    int64                     `json:"-"` // optional guard for operations validated against a workspace snapshot
+	TargetCRS           *string                   `json:"target_crs,omitempty"`
 	PublicID            *string                   `json:"public_id,omitempty"`
 	Title               *string                   `json:"title,omitempty"`
 	Description         *string                   `json:"description,omitempty"`

@@ -5,7 +5,7 @@ package store
 // supported current version. Versions before catalogBaselineVersion are refused;
 // released baseline catalogs are upgraded by catalogMigrations.
 const catalogBaselineVersion = 25
-const schemaVersion = 28
+const schemaVersion = 29
 
 // schemaSQL contains the DDL for creating all backing store tables.
 const schemaSQL = archiveSchema + dataRevisionSchema + `
@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
 	tile_revision BIGINT DEFAULT 1,
 	capabilities_revision BIGINT DEFAULT 1,
     created_at TIMESTAMP DEFAULT current_timestamp,
-    updated_at TIMESTAMP DEFAULT current_timestamp
+    updated_at TIMESTAMP DEFAULT current_timestamp,
+    projection_settings JSON
 );
 
 -- Services (data sources)
@@ -82,6 +83,8 @@ CREATE TABLE IF NOT EXISTS layers (
 	tile_cache_parameters JSON DEFAULT NULL,
     created_at TIMESTAMP DEFAULT current_timestamp,
     updated_at TIMESTAMP DEFAULT current_timestamp,
+    target_crs VARCHAR,
+    projection_override JSON,
     UNIQUE(service_id, public_id)
 );
 
@@ -109,6 +112,8 @@ CREATE TABLE IF NOT EXISTS coverages (
 	tile_cache_parameters JSON DEFAULT NULL,
     created_at TIMESTAMP DEFAULT current_timestamp,
     updated_at TIMESTAMP DEFAULT current_timestamp,
+    target_crs VARCHAR,
+    projection_override JSON,
     UNIQUE(service_id, public_id),
 	UNIQUE(service_id, source_coverage),
 	UNIQUE(workspace_id, public_id)
@@ -162,6 +167,7 @@ CREATE TABLE IF NOT EXISTS layer_groups (
 	tile_cache_parameters JSON DEFAULT NULL,
     created_at TIMESTAMP DEFAULT current_timestamp,
     updated_at TIMESTAMP DEFAULT current_timestamp,
+    projection_override JSON,
     UNIQUE(workspace_id, public_id)
 );
 

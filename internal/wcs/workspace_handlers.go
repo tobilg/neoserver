@@ -137,7 +137,7 @@ func negotiateVersion(request string, q url.Values) (string, *requestError) {
 
 func (h *handler) getCapabilities(w http.ResponseWriter, r *http.Request, ws *workspace.Workspace, version string) {
 	callerRole := role(r, ws.ID)
-	cacheKey := cache.WCSCapabilitiesKey(ws.ID) + "|version=" + version + "|role=" + callerRole
+	cacheKey := cache.WCSCapabilitiesKey(ws.ID) + "|version=" + version + "|role=" + callerRole + fmt.Sprintf("|revision=%d/%d", ws.CapabilitiesRevision(), ws.TileRevision)
 	cacheFill := h.cache.BeginFill(cache.CacheTypeCapabilities, cacheKey)
 	if h.cache != nil {
 		if body, ok := h.cache.GetCapabilities(cacheKey); ok {
@@ -149,15 +149,27 @@ func (h *handler) getCapabilities(w http.ResponseWriter, r *http.Request, ws *wo
 	items := ws.VisibleCoverages(callerRole)
 	sort.Slice(items, func(i, j int) bool { return items[i].PublicID < items[j].PublicID })
 	capabilities := newCapabilityRegistry(version, ws.Settings.WCS)
+	configuredSubset, configuredOutput := capabilities.subsettingCRS, capabilities.outputCRS
+	capabilities.subsettingCRS, capabilities.outputCRS = nil, nil
 	coverageInfo := make(map[string]*datasource.CoverageInfo, len(items))
 	for _, item := range items {
 		svc, cov := ws.GetCoverage(item.PublicID)
 		if cov == nil || svc == nil || svc.CoverageSource == nil {
 			continue
 		}
-		if info, err := svc.CoverageSource.GetCoverageInfo(r.Context(), cov.SourceCoverage); err == nil {
+		if info, err := cov.Info(r.Context(), svc.CoverageSource); err == nil {
 			coverageInfo[item.PublicID] = info
-			if capabilities.enabled(extCRS) && len(capabilities.subsettingCRS) == 0 && len(capabilities.outputCRS) == 0 && info.CRS != "" {
+			if capabilities.enabled(extCRS) && info.CRS != "" {
+				for _, value := range configuredSubset {
+					if coverageCRS(cov, value, info.CRS, configuredSubset, false) {
+						capabilities.subsettingCRS = appendUnique(capabilities.subsettingCRS, value)
+					}
+				}
+				for _, value := range configuredOutput {
+					if coverageCRS(cov, value, info.CRS, configuredOutput, true) {
+						capabilities.outputCRS = appendUnique(capabilities.outputCRS, value)
+					}
+				}
 				capabilities.subsettingCRS = appendUnique(capabilities.subsettingCRS, info.CRS)
 				capabilities.outputCRS = appendUnique(capabilities.outputCRS, info.CRS)
 			}
@@ -209,17 +221,12 @@ func (h *handler) describeCoverage(w http.ResponseWriter, r *http.Request, ws *w
 			writeException(w, noCoverage())
 			return
 		}
-		info, err := svc.CoverageSource.GetCoverageInfo(r.Context(), cov.SourceCoverage)
+		info, err := cov.Info(r.Context(), svc.CoverageSource)
 		if err != nil {
 			h.internal(w, err)
 			return
 		}
-		descriptor := datasource.DescriptorFromInfo(cov.SourceCoverage, info)
-		if generalized, ok := svc.CoverageSource.(datasource.CoverageQueryDataSource); ok {
-			if described, describeErr := generalized.DescribeCoverage(r.Context(), cov.SourceCoverage); describeErr == nil && described != nil {
-				descriptor = described
-			}
-		}
+		descriptor := cov.Descriptor(r.Context(), svc.CoverageSource, info)
 		doc := coverageDescriptionXML(version, cov, info, descriptor)
 		docs = append(docs, doc)
 	}
@@ -272,7 +279,7 @@ func (h *handler) getCoverage(w http.ResponseWriter, r *http.Request, ws *worksp
 		writeException(w, noCoverage())
 		return
 	}
-	info, err := svc.CoverageSource.GetCoverageInfo(r.Context(), cov.SourceCoverage)
+	info, err := cov.Info(r.Context(), svc.CoverageSource)
 	if err != nil {
 		h.internal(w, err)
 		return
@@ -287,12 +294,7 @@ func (h *handler) getCoverage(w http.ResponseWriter, r *http.Request, ws *worksp
 		writeException(w, reqErr)
 		return
 	}
-	descriptor := datasource.DescriptorFromInfo(cov.SourceCoverage, info)
-	if generalized, ok := svc.CoverageSource.(datasource.CoverageQueryDataSource); ok {
-		if described, describeErr := generalized.DescribeCoverage(r.Context(), cov.SourceCoverage); describeErr == nil && described != nil {
-			descriptor = described
-		}
-	}
+	descriptor := cov.Descriptor(r.Context(), svc.CoverageSource, info)
 	maxDimensions := h.cfg.WCS.MaxDimensions
 	if maxDimensions <= 0 {
 		maxDimensions = 8

@@ -6,6 +6,8 @@ Console sign-in requires the `admin` role for a workspace or `super_admin`; `edi
 
 The console is enabled by default. Set `Server.AdminUI=false` to omit its routes, or `Server.DisableUI=true` to disable all browser UI. `Server.BasePath` is honored automatically; for example, a base path of `/geo` serves the console at `/geo/admin/`. The Vite build uses relative assets and does not require runtime variable injection.
 
+Use **Settings › Workspace projections** to review read preferences and **Target projection (optional)** to override one publication. See [Projections and regional grids](projections.md) for a walkthrough.
+
 For [PMTiles and MBTiles](tile-archives.md), use **Publish tiles** and **Manage tiles** in Stores. Preview can display individual MVT source layers. Permissions apply to the entire archive.
 
 ## Sign in

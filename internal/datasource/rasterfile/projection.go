@@ -1,0 +1,11 @@
+package rasterfile
+
+import (
+	"context"
+	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
+)
+
+func (ds *DataSource) VerifyProjection(ctx context.Context, p projection.Probe) (string, error) {
+	return datasource.VerifyRasterProjection(ctx, p)
+}

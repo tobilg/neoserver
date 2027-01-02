@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
 	"github.com/tobilg/neoserver/internal/workspace"
 )
@@ -61,15 +62,21 @@ func GenerateTileJSON(layer *workspace.Layer, layerInfo *datasource.LayerInfo, o
 	var bounds []float64
 	var center []float64
 	if layerInfo != nil && layerInfo.Extent != nil {
-		bounds = []float64{
-			layerInfo.Extent.MinX,
-			layerInfo.Extent.MinY,
-			layerInfo.Extent.MaxX,
-			layerInfo.Extent.MaxY,
+		e := layerInfo.Extent
+		b := [4]float64{e.MinX, e.MinY, e.MaxX, e.MaxY}
+		srid := e.SRID
+		if srid == 0 {
+			srid = layerInfo.SRID
 		}
-		centerX := (layerInfo.Extent.MinX + layerInfo.Extent.MaxX) / 2
-		centerY := (layerInfo.Extent.MinY + layerInfo.Extent.MaxY) / 2
-		center = []float64{centerX, centerY, float64(opts.MinZoom)}
+		if srid > 0 && srid != 4326 {
+			var err error
+			b, err = crs.TransformBounds(b, srid, 4326)
+			if err != nil {
+				b = [4]float64{-180, -85.051129, 180, 85.051129}
+			}
+		}
+		bounds = b[:]
+		center = []float64{(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, float64(opts.MinZoom)}
 	} else {
 		// Default to world bounds
 		bounds = []float64{-180, -85.051129, 180, 85.051129}

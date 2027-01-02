@@ -1,3 +1,4 @@
+import { invalidateProjections } from "@/features/projections/invalidate";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Globe2, RotateCcw, Square, Undo2 } from "lucide-react";
@@ -125,6 +126,7 @@ function ImportDetail({ ws, id }: { ws: string; id: string }) {
   });
   const current = detail.data;
   const counters = useStableCounters(current);
+  const hasTargets = current?.plan?.layers?.some((layer) => !!layer.target_crs);
   const catalogStatus = current?.status;
   const catalogServiceID = current?.service_id;
   useEffect(() => {
@@ -132,6 +134,7 @@ function ImportDetail({ ws, id }: { ws: string; id: string }) {
     // when polling observes completion, not when the action is merely queued.
     if (catalogStatus !== "published" && catalogStatus !== "rolled_back")
       return;
+    if (hasTargets) void invalidateProjections(client, ws);
     void client.invalidateQueries({ queryKey: getListServicesQueryKey(ws) });
     void client.invalidateQueries({
       queryKey: getGetWorkspaceSummaryQueryKey(ws),
@@ -146,7 +149,7 @@ function ImportDetail({ ws, id }: { ws: string; id: string }) {
         `${basePath}/workspaces/${encodeURIComponent(ws)}/ogc/collections`,
       ],
     });
-  }, [client, ws, catalogStatus, catalogServiceID]);
+  }, [client, ws, catalogStatus, catalogServiceID, hasTargets]);
   const initialPlan = useMemo(
     () => current?.plan ?? planFromDiscovery(current),
     [current],

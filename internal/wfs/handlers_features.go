@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,10 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 		WriteException(w, ExceptionInvalidParameterValue, "startIndex", fmt.Sprintf("STARTINDEX exceeds maximum of %d", maxOffset))
 		return
 	}
+	if len(req.queries) > 0 {
+		h.handleIndependentQueries(w, r, ws, req)
+		return
+	}
 	// Stored queries resolve their target from the query definition/ID. Keep
 	// them outside the response cache: their handlers authorize the resolved
 	// publication on every request, including after a definition changes.
@@ -37,9 +42,17 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 	}
 	// Authorization belongs before both cache hits and shared cache fills.
 	// The same check inside the loader alone does not protect cache readers.
-	if _, _, err := h.authorizeFeatureQuery(r, ws, req); err != nil {
+	layer, _, err := h.authorizeFeatureQuery(r, ws, req)
+	if err != nil {
 		WriteExceptionFromError(w, err)
 		return
+	}
+	if layer.Projection.HasReadPolicy() {
+		req, err = resolveRead(req, layer, layer.Projection.Native)
+		if err != nil {
+			WriteExceptionFromError(w, err)
+			return
+		}
 	}
 	capabilities := gdalcap.Get()
 	if isGeoPackageOutput(req.OutputFormat) && !capabilities.GeoPackage {
@@ -80,7 +93,7 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	keyHash := sha256.Sum256([]byte(keyInput))
-	cacheKey := cache.FeaturesKey(cache.FeaturesParams{Workspace: ws.ID, Collection: fmt.Sprintf("wfs-%x", keyHash[:]), Limit: req.Count, Offset: req.StartIndex, CRS: req.SrsName, Filter: req.Filter, Properties: strings.Join(req.PropertyName, ",")})
+	cacheKey := cache.FeaturesKey(cache.FeaturesParams{Workspace: ws.ID, Collection: fmt.Sprintf("wfs-%x", keyHash[:]), Limit: req.Count, Offset: req.StartIndex, CRS: projectionCacheKey(req), Filter: req.Filter, Properties: strings.Join(req.PropertyName, ",")})
 	if cacheEnabled {
 		body, source, loadErr := h.cache.LoadBytes(r.Context(), cache.CacheTypeFeatures, cacheKey, cacheTTL, func(loadCtx context.Context) ([]byte, error) {
 			capture := newBufferedResponse()
@@ -106,6 +119,7 @@ func (h *workspaceHandler) handleGetFeature(w http.ResponseWriter, r *http.Reque
 			h.writeInternalError(w, "Feature load failed", loadErr)
 			return
 		}
+		req.jsonCRS(w)
 		etag := cache.SetHTTPHeaders(w, r, ws.Settings.WFS.Public, cacheTTL, body)
 		if cache.IsNotModified(r, etag) {
 			w.WriteHeader(http.StatusNotModified)
@@ -242,35 +256,12 @@ func (h *workspaceHandler) handleGetFeatureRequest(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// Determine output SRID
+	req, err = resolveRead(req, layer, layerInfo.SRID)
+	if err != nil {
+		WriteExceptionFromError(w, err)
+		return
+	}
 	outputSRID := req.SRID
-	if outputSRID == 0 {
-		outputSRID = layerInfo.SRID
-		if outputSRID == 0 {
-			outputSRID = 4326
-		}
-	}
-
-	// Validate requested CRS is supported (if explicitly requested)
-	// WFS 2.0 requires returning InvalidParameterValue for unsupported CRS
-	if req.SRID != 0 {
-		supportedCRS := map[int]bool{
-			4326:  true, // WGS84
-			3857:  true, // Web Mercator
-			32632: true, // UTM zone 32N (common for Europe)
-			32633: true, // UTM zone 33N
-		}
-		// Also allow the layer's native SRID
-		if layerInfo.SRID != 0 {
-			supportedCRS[layerInfo.SRID] = true
-		}
-		if !supportedCRS[req.SRID] {
-			WriteException(w, ExceptionInvalidParameterValue,
-				"SRSNAME",
-				fmt.Sprintf("Unsupported CRS: %s. Supported CRS are EPSG:4326, EPSG:3857, and the layer's native CRS.", req.SrsName))
-			return
-		}
-	}
 
 	// Build query parameters
 	params, err := h.buildQueryParams(req, layerInfo, outputSRID, typeName)
@@ -345,6 +336,7 @@ func (h *workspaceHandler) handleGetFeatureRequest(w http.ResponseWriter, r *htt
 			WriteException(w, ExceptionOperationProcessingFailed, "outputFormat", err.Error())
 		}
 	case isJSONOutput(req.OutputFormat):
+		req.jsonCRS(w)
 		WriteGeoJSONFeatureCollectionMatched(w, featuresBytes, numberMatched)
 	default:
 		// GML 3.2 output
@@ -418,11 +410,12 @@ func (h *workspaceHandler) handleGetFeatureById(ctx context.Context, w http.Resp
 		return
 	}
 
-	// Determine output SRID
-	outputSRID := layerInfo.SRID
-	if outputSRID == 0 {
-		outputSRID = 4326
+	req, err = resolveRead(req, layer, layerInfo.SRID)
+	if err != nil {
+		WriteExceptionFromError(w, err)
+		return
 	}
+	outputSRID := req.SRID
 
 	// Query by ID
 	feature, found, err := layer.FeatureByID(ctx, service.DataSource, localID, outputSRID)
@@ -442,6 +435,12 @@ func (h *workspaceHandler) handleGetFeatureById(ctx context.Context, w http.Resp
 
 	// Per WFS 2.0 spec (ISO 19142:2010, cl. 7.9.3.6), GetFeatureById returns just the feature
 	// The gml:id in the response must match the requested featureID exactly
+	if isJSONOutput(req.OutputFormat) {
+		req.jsonCRS(w)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Write(feature)
+		return
+	}
 	WriteGMLSingleFeature(w, layerInfo, []byte(feature), h.cfg.WFS.AppNamespace, h.cfg.WFS.AppNamespacePrefix,
 		outputSRID, responseTypeName, baseURL, featureID, req)
 }
@@ -451,6 +450,10 @@ func (h *workspaceHandler) executeCustomStoredQuery(ctx context.Context, w http.
 	// Substitute parameters in the query expression (case-insensitive)
 	queryExpr := storedQuery.QueryExpression
 	for paramName, paramValue := range req.StoredQueryParams {
+		if paramName == "" {
+			continue
+		}
+		paramValue = escapeXML(paramValue)
 		// WFS 2.0 uses ${paramName} syntax for parameter substitution
 		// Parameter names in StoredQueryParams are uppercase, but the query may use any case
 		// Try common variations: lowercase, uppercase, and original camelCase patterns
@@ -467,114 +470,38 @@ func (h *workspaceHandler) executeCustomStoredQuery(ctx context.Context, w http.
 		queryExpr = replacePlaceholderCaseInsensitive(queryExpr, paramName, paramValue)
 	}
 
-	// Parse the query expression to extract typeNames
-	// The query expression is XML like: <Query typeNames="app:NamedPlaces"/>
-	var typeName string
-	if idx := strings.Index(queryExpr, "typeNames="); idx >= 0 {
-		rest := queryExpr[idx+len("typeNames="):]
-		// Find the quote character used
-		if len(rest) > 0 {
-			quote := rest[0]
-			if quote == '"' || quote == '\'' {
-				rest = rest[1:]
-				endIdx := strings.IndexByte(rest, quote)
-				if endIdx >= 0 {
-					typeName = rest[:endIdx]
-				}
-			}
-		}
+	// Use the regular feature read path for authorization, projections,
+	// counts, filters, limits and output encoding.
+	var expression struct {
+		Queries []XMLQuery `xml:"Query"`
 	}
-
-	if typeName == "" {
-		WriteException(w, ExceptionOperationParsingFailed, "StoredQuery", "Could not extract typeNames from stored query expression")
+	body := "<root xmlns:wfs='" + NSWfs + "' xmlns:fes='" + NSFes + "' xmlns:gml='" + NSGml + "'>" + queryExpr + "</root>"
+	if err := xml.Unmarshal([]byte(body), &expression); err != nil || len(expression.Queries) != 1 {
+		WriteException(w, ExceptionOperationParsingFailed, "StoredQuery", "Expected one stored Query expression.")
 		return
 	}
-
-	// Find layer and service. A layer the caller may not read is treated as an
-	// unknown type name so its existence is not disclosed.
-	layer, service := resolveFeatureLayer(ws, typeName, h.cfg.WFS.AppNamespacePrefix)
-	if layer == nil || service == nil || !layer.VisibleToRole(workspaceRole(r, ws.ID)) {
-		WriteException(w, ExceptionInvalidParameterValue, "typeNames", fmt.Sprintf("Unknown type name: %s", typeName))
-		return
-	}
-
-	if service.DataSource == nil {
-		WriteException(w, ExceptionNoApplicableCode, "", fmt.Sprintf("Service not available for layer: %s", layer.PublicID))
-		return
-	}
-	responseTypeName := publishedFeatureTypeName(layer.PublicID, h.cfg.WFS.AppNamespacePrefix)
-
-	// Get layer info
-	layerInfo, err := layer.FeatureInfo(ctx, service.DataSource)
-	if err != nil {
-		h.writeInternalError(w, "Failed to get layer info", err)
-		return
-	}
-
-	// Determine output SRID
-	outputSRID := req.SRID
-	if outputSRID == 0 {
-		outputSRID = layerInfo.SRID
-		if outputSRID == 0 {
-			outputSRID = 4326
-		}
-	}
-
-	// Build query parameters
-	// Create a modified request with the extracted type name
+	query := expression.Queries[0]
 	effective := *req
-	modifiedReq := &effective
-	modifiedReq.TypeNames = []string{typeName}
-	modifiedReq.StoredQueryID, modifiedReq.StoredQueryParams = "", nil
-	modifiedReq.SRID = outputSRID
-
-	// Extract filter from query expression if present
-	if filterXML, err := extractFilterFromXML(queryExpr); err != nil {
+	effective.StoredQueryID, effective.StoredQueryParams = "", nil
+	effective.TypeNames = parseTypeNames(query.TypeNames)
+	if req.SRID == 0 && query.SrsName != "" {
+		id, err := ParseSRSName(query.SrsName)
+		if err != nil {
+			WriteExceptionFromError(w, unsupportedRead("srsName"))
+			return
+		}
+		effective.SRID, effective.SrsName = id, query.SrsName
+	}
+	if filter, err := extractFilterFromXML(query.FilterRaw); err != nil {
 		WriteExceptionFromError(w, err)
 		return
-	} else if filterXML != "" {
-		modifiedReq.Filter = filterXML
+	} else if filter != "" {
+		effective.Filter = filter
 	}
-
-	params, err := h.buildQueryParams(modifiedReq, layerInfo, outputSRID, typeName)
-	if err != nil {
-		WriteExceptionFromError(w, err)
-		return
+	if len(query.PropertyNames) > 0 {
+		effective.PropertyName = query.PropertyNames
 	}
-
-	// Query features
-	features, _, err := layer.QueryFeaturePage(ctx, service.DataSource, params, h.cfg.WFS.MaxOutputBytes, 0)
-	if err == workspace.ErrFeaturePageTooLarge {
-		writePageLimit(w)
-		return
-	}
-	if err != nil {
-		h.writeInternalError(w, "Query failed", err)
-		return
-	}
-
-	// Get total count
-	totalCount, err := layer.CountFeatures(ctx, service.DataSource, params)
-	if err != nil {
-		h.writeInternalError(w, "Count failed", err)
-		return
-	}
-
-	// Convert to [][]byte
-	featuresBytes := make([][]byte, len(features))
-	for i, f := range features {
-		featuresBytes[i] = []byte(f)
-	}
-
-	// Write response
-	baseURL := h.workspaceBaseURL(r, ws.Name)
-
-	if req.ResultType == ResultTypeHits {
-		WriteHitsResponse(w, totalCount, req.StartIndex, req.Count, baseURL, responseTypeName, modifiedReq)
-	} else {
-		WriteGMLFeatureCollectionMatched(w, layerInfo, featuresBytes, strconv.Itoa(totalCount), req.StartIndex, req.Count,
-			h.cfg.WFS.AppNamespace, h.cfg.WFS.AppNamespacePrefix, outputSRID, baseURL, responseTypeName, modifiedReq)
-	}
+	h.handleGetFeatureRequest(w, r.WithContext(ctx), ws, &effective, "", false, 0)
 }
 
 // replacePlaceholderCaseInsensitive replaces ${paramName} patterns case-insensitively.
@@ -663,8 +590,8 @@ func (h *workspaceHandler) buildQueryParams(req *GetFeatureRequest, layerInfo *d
 
 		// Compile FES to SQL
 		compileOptions := FESCompileOptions{
-			StartParamIndex:   1,
-			SourceSRID:        layerInfo.SRID,
+			StartParamIndex: 1,
+			SourceSRID:      layerInfo.SRID, Plan: req.plan,
 			GeometryProperty:  layerInfo.GeometryColumn,
 			AllowedProperties: allowed,
 			CollectionID:      collectionID,
@@ -718,8 +645,8 @@ func (h *workspaceHandler) buildQueryParams(req *GetFeatureRequest, layerInfo *d
 			}
 
 			compileOptions := FESCompileOptions{
-				StartParamIndex:   startParamIdx,
-				SourceSRID:        layerInfo.SRID,
+				StartParamIndex: startParamIdx,
+				SourceSRID:      layerInfo.SRID, Plan: req.plan,
 				GeometryProperty:  layerInfo.GeometryColumn,
 				AllowedProperties: allowed,
 				CollectionID:      collectionID,
@@ -740,6 +667,9 @@ func (h *workspaceHandler) buildQueryParams(req *GetFeatureRequest, layerInfo *d
 			// CQL2 text filter
 			params.Filter = req.Filter
 			params.FilterSRID = outputSRID
+			if req.filterSRID != 0 {
+				params.FilterSRID = req.filterSRID
+			}
 		}
 	}
 

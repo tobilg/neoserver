@@ -31,6 +31,9 @@ func (h *handler) validateLayerSource(ctx context.Context, workspaceID, serviceI
 			return info, http.StatusOK, nil
 		}
 	}
+	if errors.Is(err, datasource.ErrUnknownSourceCRS) {
+		return nil, http.StatusUnprocessableEntity, errors.New("source CRS is unknown. Set the verified native srid in the store connection settings and rediscover the layer before publishing")
+	}
 	if err := ds.Health(ctx); err != nil {
 		return nil, http.StatusServiceUnavailable, errors.New("store connection is unavailable; reconnect it and retry")
 	}

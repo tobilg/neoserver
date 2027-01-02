@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tobilg/neoserver/internal/crs"
 	"github.com/tobilg/neoserver/internal/datasource"
-	"github.com/tobilg/neoserver/internal/datasource/rastergrid"
 	"github.com/tobilg/neoserver/internal/filter"
 	"github.com/tobilg/neoserver/internal/query"
 	"github.com/tobilg/neoserver/internal/store"
@@ -44,7 +45,11 @@ func queryParameterSet(names ...string) map[string]struct{} {
 }
 
 func (h *workspaceHandler) validateQueryParameters(w http.ResponseWriter, r *http.Request, allowed map[string]struct{}) bool {
-	for name := range r.URL.Query() {
+	return h.validateQueryValues(w, r.URL.Query(), allowed)
+}
+
+func (h *workspaceHandler) validateQueryValues(w http.ResponseWriter, values url.Values, allowed map[string]struct{}) bool {
+	for name := range values {
 		if _, ok := allowed[name]; ok {
 			continue
 		}
@@ -58,19 +63,44 @@ func (h *workspaceHandler) validateQueryParameters(w http.ResponseWriter, r *htt
 }
 
 func advertisedCRSs(layer *workspace.Layer) []string {
-	crss := []string{query.CRS84URI}
-	storage := query.CRSURIFromSRID(layer.CRSDefault)
-	if layer.CRSDefault != 0 && storage != query.CRS84URI {
-		crss = append(crss, storage)
+	values := []string{query.CRS84URI}
+	add := func(v string) {
+		if !slices.Contains(values, v) {
+			values = append(values, v)
+		}
 	}
-	return crss
+	if native := storageCRS(layer); native != "" {
+		add(native)
+	}
+	if layer.CRSDefault > 0 {
+		add(query.CRSURIFromSRID(layer.CRSDefault))
+	}
+	if p := layer.Projection; p != nil {
+		for _, srid := range p.Read {
+			add(crs.ToHTTPURI(srid))
+		}
+	}
+	return values
+}
+
+func nativeSRID(layer *workspace.Layer) int {
+	if p := layer.Projection; p != nil && p.Native > 0 {
+		return p.Native
+	}
+	if layer.IsSQLView && layer.SQLViewConfig != nil && layer.SQLViewConfig.SRID > 0 {
+		return layer.SQLViewConfig.SRID
+	}
+	if e := layer.NativeExtent; e != nil && e.SRID > 0 {
+		return e.SRID
+	}
+	return 0
 }
 
 func storageCRS(layer *workspace.Layer) string {
-	if layer.CRSDefault == 0 {
-		return query.CRS84URI
+	if n := nativeSRID(layer); n > 0 {
+		return crs.ToHTTPURI(n)
 	}
-	return query.CRSURIFromSRID(layer.CRSDefault)
+	return ""
 }
 
 func parseAdvertisedCRS(value string, layer *workspace.Layer) (int, error) {
@@ -81,14 +111,46 @@ func parseAdvertisedCRS(value string, layer *workspace.Layer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if srid != 4326 && srid != layer.CRSDefault {
+	p := layer.Projection
+	if srid != 4326 && srid != layer.CRSDefault && !p.AllowsRead(srid) && srid != nativeSRID(layer) {
 		return 0, fmt.Errorf("crs %q is not advertised by this collection", value)
 	}
 	return srid, nil
 }
 
-func contentCRSValue(srid int) string {
-	return "<" + query.CRSURIFromSRID(srid) + ">"
+// GeoJSON stays XY. Keep an explicit EPSG:4326 identifier distinct from
+// the CRS84 default when the collection advertises both.
+func outputURI(layer *workspace.Layer, value string, srid int) string {
+	if srid == 4326 && value != "" && (nativeSRID(layer) == 4326 || layer.Projection.AllowsRead(4326)) {
+		if d, err := crs.Resolve(value); err == nil {
+			return d.URI
+		}
+	}
+	return query.CRSURIFromSRID(srid)
+}
+
+func featureProjectionKey(layer *workspace.Layer, raw string) string {
+	if p := layer.Projection; p != nil {
+		return raw + "|projection=" + p.Fingerprint
+	}
+	return raw
+}
+
+func collectionLinks(base string, layer *workspace.Layer) []Link {
+	path := base + "/collections/" + urlPathEscape(layer.PublicID)
+	links := []Link{
+		{Href: path, Rel: "self", Type: "application/json"},
+		{Href: path + "/items", Rel: "items", Type: "application/geo+json"},
+		{Href: path + "/queryables", Rel: queryablesRel, Type: queryablesType},
+	}
+	if p := layer.Projection; p != nil && p.AllowsRead(p.Target) && p.Target > 0 {
+		uri := crs.ToHTTPURI(p.Target)
+		if p.TargetCode == "OGC:CRS84" {
+			uri = query.CRS84URI
+		}
+		links = append(links, Link{Href: path + "/items?crs=" + url.QueryEscape(uri), Rel: "items", Type: "application/geo+json", Title: "Download in " + p.TargetCode})
+	}
+	return links
 }
 
 func timeDimension(layer *workspace.Layer) *workspace.Dimension {
@@ -132,11 +194,11 @@ func collectionSpatialExtent(layer *workspace.Layer) *SpatialExtent {
 	}
 	bbox := [4]float64{extent.MinX, extent.MinY, extent.MaxX, extent.MaxY}
 	if extent.SRID != 0 && extent.SRID != 4326 {
-		transformed, err := rastergrid.TransformBBox(bbox, fmt.Sprintf("EPSG:%d", extent.SRID), "EPSG:4326")
-		if err != nil {
+		metadata := layer.MapMetadata()
+		if !metadata.HasGeographicExtent {
 			return nil
 		}
-		bbox = transformed
+		bbox = metadata.Geographic
 	}
 	return &SpatialExtent{
 		BBox: [][]float64{{bbox[0], bbox[1], bbox[2], bbox[3]}},

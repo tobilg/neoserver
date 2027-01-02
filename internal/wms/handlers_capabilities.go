@@ -2,13 +2,12 @@ package wms
 
 import (
 	"fmt"
-	"math"
 	"net/http"
+
 	"strings"
 
-	"github.com/airbusgeo/godal"
 	"github.com/tobilg/neoserver/internal/cache"
-	"github.com/tobilg/neoserver/internal/datasource"
+
 	"github.com/tobilg/neoserver/internal/workspace"
 )
 
@@ -16,7 +15,7 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 	// Try to get from cache first. The advertised layer set is filtered by the
 	// caller's per-layer read access, so the cache key must include the role.
 	role := workspaceRole(r, ws.ID)
-	cacheKey := cache.WMSCapabilitiesKey(ws.ID) + "|role=" + role
+	cacheKey := cache.WMSCapabilitiesKey(ws.ID) + "|role=" + role + fmt.Sprintf("|revision=%d/%d", ws.CapabilitiesRevision(), ws.TileRevision)
 	cacheFill := h.cache.BeginFill(cache.CacheTypeCapabilities, cacheKey)
 	if h.cache != nil {
 		if cached, ok := h.cache.GetCapabilities(cacheKey); ok {
@@ -103,17 +102,8 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
         <Name>%s</Name>
         <Title>%s</Title>
         <Abstract>%s</Abstract>
-        <CRS>EPSG:4326</CRS>
-        <CRS>CRS:84</CRS>
-        <EX_GeographicBoundingBox>
-          <westBoundLongitude>-180</westBoundLongitude>
-          <eastBoundLongitude>180</eastBoundLongitude>
-          <southBoundLatitude>-90</southBoundLatitude>
-          <northBoundLatitude>90</northBoundLatitude>
-        </EX_GeographicBoundingBox>
-        <BoundingBox CRS="CRS:84" minx="-180" miny="-90" maxx="180" maxy="90"/>
-        <BoundingBox CRS="EPSG:4326" minx="-90" miny="-180" maxx="90" maxy="180"/>
 `, xmlEscape(layer.PublicID), xmlEscape(layer.Title), xmlEscape(layer.Description))
+		writeMapCRS(&buf, layer.MapMetadata())
 
 		// Add dimensions (time, elevation, etc.) per WMS 1.3.0 spec
 		for _, dim := range layer.Dimensions {
@@ -145,29 +135,15 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 		if resource == nil || resource.Kind != workspace.ResourceCoverage || resource.Service == nil || resource.Service.CoverageSource == nil {
 			continue
 		}
-		info, err := resource.Service.CoverageSource.GetCoverageInfo(r.Context(), coverage.SourceCoverage)
+		info, err := coverage.Info(r.Context(), resource.Service.CoverageSource)
 		if err != nil {
 			h.logger.Warn("omit unavailable coverage from WMS capabilities", "coverage", coverage.PublicID, "error", err)
 			continue
 		}
-		geo := geographicCoverageBounds(info)
-		native := wms13CoverageBounds(info)
 		fmt.Fprintf(&buf, `      <Layer queryable="1">
-        <Name>%s</Name>
-        <Title>%s</Title>
-        <Abstract>%s</Abstract>
-        <CRS>EPSG:%d</CRS>
-        <CRS>EPSG:4326</CRS>
-        <CRS>CRS:84</CRS>
-        <CRS>EPSG:3857</CRS>
-        <EX_GeographicBoundingBox>
-          <westBoundLongitude>%.12g</westBoundLongitude>
-          <eastBoundLongitude>%.12g</eastBoundLongitude>
-          <southBoundLatitude>%.12g</southBoundLatitude>
-          <northBoundLatitude>%.12g</northBoundLatitude>
-        </EX_GeographicBoundingBox>
-        <BoundingBox CRS="EPSG:%d" minx="%.12g" miny="%.12g" maxx="%.12g" maxy="%.12g"/>
-`, xmlEscape(coverage.PublicID), xmlEscape(coverage.Title), xmlEscape(coverage.Description), info.SRID, geo[0], geo[2], geo[1], geo[3], info.SRID, native[0], native[1], native[2], native[3])
+        <Name>%s</Name><Title>%s</Title><Abstract>%s</Abstract>
+`, xmlEscape(coverage.PublicID), xmlEscape(coverage.Title), xmlEscape(coverage.Description))
+		writeMapCRS(&buf, coverage.MapMetadata(info))
 		writeCapabilityStyles(&buf, ws, coverage.DefaultStyle, coverage.Styles)
 		for _, dim := range coverage.Dimensions {
 			attrs := fmt.Sprintf(`name="%s" units="%s"`, xmlEscape(dim.Name), xmlEscape(dim.Units))
@@ -192,16 +168,10 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 			continue
 		}
 		group := resource.Group
-		minX, minY, maxX, maxY := -180.0, -90.0, 180.0, 90.0
-		if group.NativeExtent != nil && group.NativeExtent.SRID == 4326 {
-			minX, minY, maxX, maxY = group.NativeExtent.MinX, group.NativeExtent.MinY, group.NativeExtent.MaxX, group.NativeExtent.MaxY
-		}
 		fmt.Fprintf(&buf, `      <Layer queryable="1">
         <Name>%s</Name><Title>%s</Title><Abstract>%s</Abstract>
-        <CRS>CRS:84</CRS><CRS>EPSG:4326</CRS><CRS>EPSG:3857</CRS>
-        <EX_GeographicBoundingBox><westBoundLongitude>%.12g</westBoundLongitude><eastBoundLongitude>%.12g</eastBoundLongitude><southBoundLatitude>%.12g</southBoundLatitude><northBoundLatitude>%.12g</northBoundLatitude></EX_GeographicBoundingBox>
-        <BoundingBox CRS="CRS:84" minx="%.12g" miny="%.12g" maxx="%.12g" maxy="%.12g"/>
-`, xmlEscape(group.PublicID), xmlEscape(group.Title), xmlEscape(group.Description), minX, maxX, minY, maxY, minX, minY, maxX, maxY)
+`, xmlEscape(group.PublicID), xmlEscape(group.Title), xmlEscape(group.Description))
+		writeMapCRS(&buf, group.MapMetadata())
 		writeCapabilityStyles(&buf, ws, group.DefaultStyle, group.Styles)
 		buf.WriteString("      </Layer>\n")
 	}
@@ -236,19 +206,6 @@ func (h *workspaceHandler) handleGetCapabilities(w http.ResponseWriter, r *http.
 	w.Write(response)
 }
 
-// wms13CoverageBounds returns native coverage bounds in the axis order defined
-// by the advertised CRS. EPSG:4326 is latitude/longitude in WMS 1.3.0, while
-// CoverageInfo envelopes use the internal longitude/latitude order.
-func wms13CoverageBounds(info *datasource.CoverageInfo) [4]float64 {
-	if info == nil {
-		return [4]float64{-90, -180, 90, 180}
-	}
-	if info.SRID == 4326 {
-		return [4]float64{info.Envelope[1], info.Envelope[0], info.Envelope[3], info.Envelope[2]}
-	}
-	return info.Envelope
-}
-
 func writeCapabilityStyles(buf *strings.Builder, ws *workspace.Workspace, defaultName string, alternates []string) {
 	if defaultName != "" {
 		if style := ws.GetStyle(defaultName); style != nil {
@@ -262,45 +219,28 @@ func writeCapabilityStyles(buf *strings.Builder, ws *workspace.Workspace, defaul
 	}
 }
 
-func geographicCoverageBounds(info *datasource.CoverageInfo) [4]float64 {
-	if info == nil {
-		return [4]float64{-180, -90, 180, 90}
+// All source extents are XY. Apply authority order only at the XML boundary.
+func writeMapCRS(buf *strings.Builder, metadata *workspace.MapMetadata) {
+	geo := metadata.Geographic
+	buf.WriteString("        <CRS>CRS:84</CRS>\n")
+	for _, d := range metadata.Boxes {
+		fmt.Fprintf(buf, "        <CRS>%s</CRS>\n", d.Code)
 	}
-	if info.SRID == 4326 {
-		return info.Envelope
-	}
-	src, err := godal.NewSpatialRefFromEPSG(info.SRID)
-	if err != nil {
-		return [4]float64{-180, -90, 180, 90}
-	}
-	defer src.Close()
-	dst, err := godal.NewSpatialRefFromEPSG(4326)
-	if err != nil {
-		return [4]float64{-180, -90, 180, 90}
-	}
-	defer dst.Close()
-	tr, err := godal.NewTransform(src, dst)
-	if err != nil {
-		return [4]float64{-180, -90, 180, 90}
-	}
-	defer tr.Close()
-	x := []float64{info.Envelope[0], info.Envelope[2], info.Envelope[2], info.Envelope[0]}
-	y := []float64{info.Envelope[1], info.Envelope[1], info.Envelope[3], info.Envelope[3]}
-	ok := make([]bool, 4)
-	if tr.TransformEx(x, y, nil, ok) != nil {
-		return [4]float64{-180, -90, 180, 90}
-	}
-	result := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
-	for i := range x {
-		if !ok[i] {
-			return [4]float64{-180, -90, 180, 90}
+	fmt.Fprintf(buf, `        <EX_GeographicBoundingBox><westBoundLongitude>%.12g</westBoundLongitude><eastBoundLongitude>%.12g</eastBoundLongitude><southBoundLatitude>%.12g</southBoundLatitude><northBoundLatitude>%.12g</northBoundLatitude></EX_GeographicBoundingBox>
+        <BoundingBox CRS="CRS:84" minx="%.12g" miny="%.12g" maxx="%.12g" maxy="%.12g"/>
+`, geo[0], geo[2], geo[1], geo[3], geo[0], geo[1], geo[2], geo[3])
+	for _, d := range metadata.Boxes {
+		if !d.Valid {
+			continue
 		}
-		result[0] = math.Min(result[0], x[i])
-		result[1] = math.Min(result[1], y[i])
-		result[2] = math.Max(result[2], x[i])
-		result[3] = math.Max(result[3], y[i])
+		b := d.Bounds
+		if d.SwapXY {
+			b = [4]float64{b[1], b[0], b[3], b[2]}
+		}
+		fmt.Fprintf(buf, `        <BoundingBox CRS="%s" minx="%.12g" miny="%.12g" maxx="%.12g" maxy="%.12g"/>
+`, d.Code, b[0], b[1], b[2], b[3])
 	}
-	return result
+
 }
 
 func xmlEscape(s string) string {

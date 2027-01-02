@@ -1,5 +1,43 @@
 # Release notes
 
+## 0.6.0 — unreleased
+
+Choose a [preferred projection](projections.md) for a workspace or set an
+optional target on an individual layer or coverage. The admin console lets
+you search the local EPSG catalog, review which operations each data source
+supports and check exceptions before saving. Changing a publication target
+leaves the stored coordinates intact.
+
+### Service and client changes
+
+- Request verified projections in OGC API – Features, WFS and WMS. GeoJSON
+  from OGC API – Features still defaults to CRS84. Use `crs` for projected
+  output. WFS transactions require separate permission for additional input
+  projections on editable PostGIS layers.
+- Configure WCS subsetting and output projections independently. Coverage
+  downloads still default to the native grid.
+- Publish regional tile matrix sets such as an EPSG:7791 grid through
+  OGC API – Tiles and WMTS. Inspect tiles and seed the cache on the selected
+  grid. Existing PMTiles and MBTiles archives retain their original layout.
+
+### Upgrading from 0.5.0
+
+Take an [offline backup](deployment.md#upgrades) and retain the store key
+before starting 0.6.0. Startup migrates the catalog from schema 28 to 29.
+To roll back, restore the pre-upgrade catalog and matching state with the
+previous binary and key.
+
+Review [source CRS declarations](data-sources.md) before upgrading. Where
+the native CRS is unknown, neoserver no longer assumes EPSG:4326. Verify
+the stored coordinates and supply the correct native SRID before serving
+those layers. Managed import clients that override a detected source SRID
+must now set `confirm_source_override` to `true` for that layer.
+
+Benchmark [regional feature downloads](performance.md#regional-feature-downloads)
+with representative data. Uncached vector-file downloads were slower in
+EPSG:7791 than in EPSG:3857 in local tests. For frequent regional downloads,
+consider PostGIS or a separately converted copy of the data.
+
 ## 0.5.0 — 1 January 2027
 
 Publish existing [PMTiles and MBTiles archives](tile-archives.md) through

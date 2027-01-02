@@ -15,7 +15,7 @@ func TestArchiveMigrationFrom27(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.db.Exec("DROP TABLE tile_archives; UPDATE schema_info SET version=27 WHERE version=28"); err != nil {
+	if _, err = db.db.Exec(removeProjectionColumns + "DROP TABLE tile_archives; UPDATE schema_info SET version=27"); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Close(); err != nil {

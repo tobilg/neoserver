@@ -2,7 +2,7 @@
 
 neoserver can run as a native binary or a container. Every deployment must initialize and persist its encrypted backing store before starting the server.
 
-Before migrating to catalog schema 28, back up the offline catalog and retain its encryption key. Mount immutable [tile archives](tile-archives.md#replace-recover-and-upgrade) separately and read-only.
+Before migrating to [catalog schema 29](projections.md#troubleshooting-and-rollback), back up the offline catalog and retain its encryption key. Mount immutable [tile archives](tile-archives.md#replace-recover-and-upgrade) separately and read-only.
 
 ## Runtime requirements
 
@@ -44,7 +44,7 @@ these three grid installation methods:
    mkdir -p proj-grids
    sudo chown 65532:65532 proj-grids
    docker run --rm --entrypoint projsync \
-     -v "$PWD/proj-grids:/proj-grids" tobilg/neoserver:0.5.0 \
+     -v "$PWD/proj-grids:/proj-grids" tobilg/neoserver:0.6.0 \
      --file us_noaa_conus.tif --target-dir /proj-grids
    ```
 
@@ -61,7 +61,7 @@ these three grid installation methods:
 3. **Build an image with your grids.** Download the grids first, then build:
 
    ```dockerfile
-   FROM tobilg/neoserver:0.5.0
+   FROM tobilg/neoserver:0.6.0
    COPY proj-grids/ /usr/local/gdal-internal/share/proj/
    ```
 
@@ -236,8 +236,8 @@ deployment, then work through this checklist.
 
 1. Stop writes, capture the complete consistency set, retain the original
    encryption key separately, and test restore.
-2. The catalog schema is **28** and the persistent-cache schema is **2**.
-   Catalogs at schemas 25 through 27 upgrade automatically. Never force an
+2. The catalog schema is **29** and the persistent-cache schema is **2**.
+   Catalogs at schemas 25 through 28 upgrade automatically. Never force an
    older binary to open newer state by editing `schema_info`. Restore a compatible
    backup, review integrity, and reapply revocations made after it.
 3. Containers use UID/GID **65532** and `/data`. Compose uses a named volume;
@@ -284,8 +284,10 @@ Before upgrading:
 
 A binary refuses a state database whose schema is older than its baseline or newer than it supports; it never modifies a database it refuses. Avoid rolling back to an older binary without a compatible backup.
 
-In neoserver 0.5.0, catalogs at schemas 25 through 27 upgrade transactionally to
-schema 28. The migration from 0.4.0 adds tile archive publications. Tile-cache (2) and
+In neoserver 0.6.0, catalogs at schemas 25 through 28 upgrade transactionally
+to schema 29.
+Schema 28 added tile archive publications. Schema 29 adds optional publication
+targets and workspace projection settings. Tile-cache (2) and
 mosaic (1) schemas already match the supported versions. The unversioned
 0.1.0 audit log is recognized
 and stamped at baseline 1. DuckDB 1.5.5 can update

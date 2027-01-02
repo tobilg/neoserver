@@ -57,6 +57,8 @@ returned and only the optional `numberMatched` member is omitted.
 
 ## Spatial and CRS queries
 
+[Workspace and publication settings](projections.md) can add verified projections for individual collections.
+
 ~~~bash
 curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:9000/workspaces/acme/ogc/collections/buildings/items?bbox=13.0,52.3,13.8,52.7"

@@ -112,8 +112,15 @@ func (h *handler) listWorkspaceTileMatrixSets(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "Internal Error", "failed to load tile settings")
 		return
 	}
-	definitions := make([]*tiles.TileMatrixSetDefinition, 0, len(settings.Settings.TileMatrixSets))
-	for _, id := range settings.Settings.TileMatrixSets {
+	ids := settings.Settings.TileMatrixSets
+	if r.URL.Query().Get("available") == "true" {
+		ids = nil
+		for _, grid := range tiles.GetSupportedTileMatrixSets() {
+			ids = append(ids, grid.ID)
+		}
+	}
+	definitions := make([]*tiles.TileMatrixSetDefinition, 0, len(ids))
+	for _, id := range ids {
 		if definition, getErr := tiles.GetTileMatrixSetDefinition(id); getErr == nil {
 			definitions = append(definitions, definition)
 		}

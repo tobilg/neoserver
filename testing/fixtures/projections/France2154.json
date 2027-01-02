@@ -1,0 +1,39 @@
+{
+  "id": "France2154",
+  "title": "Synthetic France2154",
+  "crs": "http://www.opengis.net/def/crs/EPSG/0/2154",
+  "orderedAxes": [
+    "E",
+    "N"
+  ],
+  "tileMatrices": [
+    {
+      "id": "0",
+      "scaleDenominator": 3571428.571428572,
+      "cellSize": 1000,
+      "cornerOfOrigin": "topLeft",
+      "pointOfOrigin": [
+        600000,
+        6700000
+      ],
+      "tileWidth": 256,
+      "tileHeight": 256,
+      "matrixWidth": 1,
+      "matrixHeight": 1
+    },
+    {
+      "id": "2",
+      "scaleDenominator": 892857.142857143,
+      "cellSize": 250,
+      "cornerOfOrigin": "topLeft",
+      "pointOfOrigin": [
+        600000,
+        6700000
+      ],
+      "tileWidth": 256,
+      "tileHeight": 256,
+      "matrixWidth": 4,
+      "matrixHeight": 4
+    }
+  ]
+}

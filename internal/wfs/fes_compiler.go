@@ -4,10 +4,12 @@ import (
 	"strings"
 
 	"github.com/tobilg/neoserver/internal/datasource"
+	"github.com/tobilg/neoserver/internal/projection"
 )
 
 // FESCompileOptions contains options for compiling FES to SQL.
 type FESCompileOptions struct {
+	Plan               *projection.Plan
 	Dialect            datasource.SQLDialect
 	TableAlias         string
 	GeometryExpression string
@@ -35,6 +37,7 @@ func CompileFES(filter *FESFilter, opts FESCompileOptions) (string, []interface{
 		idColumn = "id" // Default to "id" if not specified
 	}
 	compiler := &fesCompiler{
+		plan:               opts.Plan,
 		dialect:            opts.Dialect,
 		tableAlias:         opts.TableAlias,
 		geometryExpression: opts.GeometryExpression,
@@ -56,6 +59,7 @@ func CompileFES(filter *FESFilter, opts FESCompileOptions) (string, []interface{
 }
 
 type fesCompiler struct {
+	plan               *projection.Plan
 	dialect            datasource.SQLDialect
 	tableAlias         string
 	geometryExpression string

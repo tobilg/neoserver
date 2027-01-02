@@ -1,3 +1,8 @@
+import { invalidateProjections } from "@/features/projections/invalidate";
+import {
+  ProjectionPicker,
+  PlanSummary,
+} from "@/features/projections/ProjectionPicker";
 import { datasourceCapabilities } from "@/lib/datasource-capabilities";
 import {
   createContext,
@@ -740,12 +745,13 @@ function ServiceChildrenPage({
         // Coverages report their CRS through the native extent.
         accessorFn: (row) => row.crs_default ?? row.native_extent?.srid,
         header: () => "CRS",
-        cell: ({ getValue }) => {
+        cell: ({ getValue, row }) => {
           const srid = getValue() as number | undefined;
-          return srid ? (
-            <span className="font-mono">EPSG:{srid}</span>
-          ) : (
-            <span className="text-muted-foreground">—</span>
+          return (
+            <>
+              <span className="font-mono">{srid ? "EPSG:" + srid : "—"}</span>
+              <PlanSummary plan={row.original.projection} />
+            </>
           );
         },
       },
@@ -952,6 +958,14 @@ function PublicationActions({
   const [loadError, setLoadError] = useState<unknown>();
   const [loading, setLoading] = useState(false);
   const schema = resourceSchema(kind)!;
+  const [source, setSource] = useState(0);
+  const [plan, setPlan] = useState<Layer["projection"]>();
+  let publication: Layer | undefined;
+  try {
+    publication = JSON.parse(draft);
+  } catch {
+    /* ObjectEditor displays incomplete JSON. */
+  }
   const pendingRead = useRef<AbortController | null>(null);
   useEffect(() => () => pendingRead.current?.abort(), []);
   async function beginEdit() {
@@ -970,7 +984,14 @@ function PublicationActions({
               signal: request.signal,
             });
       if (request.signal.aborted) return;
-      const next = JSON.stringify(full, null, 2);
+      setSource(
+        full.projection?.native_srid ||
+          ("sql_view_config" in full && full.sql_view_config?.srid) ||
+          full.native_extent?.srid ||
+          0,
+      );
+      setPlan(full.projection);
+      const next = JSON.stringify({ ...full, projection: undefined }, null, 2);
       setDraft(next);
       setPristine(next);
     } catch (error) {
@@ -1021,7 +1042,9 @@ function PublicationActions({
     onSuccess: async () => {
       setEditing(false);
       onDirty(false);
-      await refresh();
+      if (publication?.target_crs !== row.target_crs)
+        await invalidateProjections(client, workspace);
+      else await refresh();
     },
   });
   const remove = useMutation({
@@ -1121,27 +1144,60 @@ function PublicationActions({
             context="Publication could not be loaded"
           />
           {!loading && !loadError && (
-            <ObjectEditor
-              schema={schema}
-              draft={draft}
-              label="Publication"
-              disabled={update.isPending}
-              choices={choices}
-              primaryFields={[
-                "public_id",
-                "title",
-                "description",
-                "enabled",
-                "public",
-                "allowed_roles",
-                "default_style",
-              ]}
-              revealAdvanced={Boolean(update.error)}
-              onChange={(next) => {
-                setDraft(next);
-                onDirty(next !== pristine);
-              }}
-            />
+            <>
+              {publication && (
+                <div className="space-y-2">
+                  <p className="text-sm">
+                    Source CRS {source ? "EPSG:" + source : "unknown"}
+                  </p>
+                  <PlanSummary plan={plan} />
+                  <ProjectionPicker
+                    workspace={workspace}
+                    source={source}
+                    coverage={kind === "coverages"}
+                    disabled={update.isPending}
+                    value={publication.target_crs}
+                    onChange={(code) => {
+                      const next = JSON.stringify(
+                        { ...publication, target_crs: code || null },
+                        null,
+                        2,
+                      );
+                      setDraft(next);
+                      onDirty(next !== pristine);
+                    }}
+                  />
+                </div>
+              )}
+              <ObjectEditor
+                schema={{
+                  ...schema,
+                  properties: Object.fromEntries(
+                    Object.entries(schema.properties ?? {}).filter(
+                      ([key]) => key !== "target_crs",
+                    ),
+                  ),
+                }}
+                draft={draft}
+                label="Publication"
+                disabled={update.isPending}
+                choices={choices}
+                primaryFields={[
+                  "public_id",
+                  "title",
+                  "description",
+                  "enabled",
+                  "public",
+                  "allowed_roles",
+                  "default_style",
+                ]}
+                revealAdvanced={Boolean(update.error)}
+                onChange={(next) => {
+                  setDraft(next);
+                  onDirty(next !== pristine);
+                }}
+              />
+            </>
           )}
           <DialogFooter>
             <Button

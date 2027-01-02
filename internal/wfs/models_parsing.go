@@ -144,6 +144,41 @@ func ParseGetFeatureRequest(r *http.Request, maxFeatures, defaultCount int) (*Ge
 							req.StartIndex = startIndex
 						}
 					}
+					// Independent XML Query elements retain their own selection and
+					// srsName. Combining their fields can leak a sibling's CRS or filter.
+					if len(xmlReq.Queries) > 1 {
+						if len(xmlReq.Queries) > 32 || xmlReq.StoredQuery != nil {
+							return nil, &RequestError{Code: ExceptionOperationNotSupported, Locator: "Query", Message: "Use up to 32 independent feature queries."}
+						}
+						for _, part := range xmlReq.Queries {
+							child := GetFeatureRequest{PropertyName: part.PropertyNames, SrsName: part.SrsName}
+							for _, name := range parseTypeNames(part.TypeNames) {
+								child.TypeNames = append(child.TypeNames, resolveTypeName(name, nsMap))
+							}
+							child.Filter, err = extractFilterFromXML(part.FilterRaw)
+							if err != nil {
+								return nil, err
+							}
+							sort, err := extractSortFromXML(part.FilterRaw)
+							if err != nil {
+								return nil, err
+							}
+							if sort != "" {
+								child.SortBy, err = parseSortBy(sort)
+								if err != nil {
+									return nil, err
+								}
+							}
+							if child.SrsName != "" {
+								child.SRID, err = ParseSRSName(child.SrsName)
+								if err != nil {
+									return nil, unsupportedRead("srsName")
+								}
+							}
+							req.queries = append(req.queries, child)
+						}
+						xmlReq.Queries = nil
+					}
 					// Extract type names from Query elements
 					for _, query := range xmlReq.Queries {
 						if len(query.PropertyNames) > 0 {

@@ -799,7 +799,7 @@ func (h *workspaceHandler) handleLockFeature(w http.ResponseWriter, r *http.Requ
 		}
 
 		// Get features matching the filter
-		featureIDs, err := h.getFeatureIDsForLock(ctx, ws, layer.SourceLayer, service.DataSource, query)
+		featureIDs, err := h.getFeatureIDsForLock(ctx, layer, service.DataSource, query)
 		if err != nil {
 			WriteExceptionFromError(w, err)
 			return
@@ -835,7 +835,8 @@ func (h *workspaceHandler) handleLockFeature(w http.ResponseWriter, r *http.Requ
 }
 
 // getFeatureIDsForLock retrieves feature IDs matching the query for locking
-func (h *workspaceHandler) getFeatureIDsForLock(ctx context.Context, ws *workspace.Workspace, sourceLayer string, ds datasource.DataSource, query XMLQuery) ([]string, error) {
+func (h *workspaceHandler) getFeatureIDsForLock(ctx context.Context, layer *workspace.Layer, ds datasource.DataSource, query XMLQuery) ([]string, error) {
+	sourceLayer := layer.SourceLayer
 	// Get layer info
 	layerInfo, err := ds.GetLayerInfo(ctx, sourceLayer)
 	if err != nil {
@@ -880,6 +881,7 @@ func (h *workspaceHandler) getFeatureIDsForLock(ctx context.Context, ws *workspa
 			}
 
 			filterSQL, filterArgs, _, err := CompileFES(fesFilter, FESCompileOptions{
+				Plan:              layer.Projection,
 				StartParamIndex:   1,
 				SourceSRID:        layerInfo.SRID,
 				GeometryProperty:  layerInfo.GeometryColumn,
@@ -943,6 +945,7 @@ func (h *workspaceHandler) handleGetFeatureWithLock(w http.ResponseWriter, r *ht
 
 	// Parse request - for POST, parse XML body first
 	var typeNames []string
+	var srsName string
 	var filter string
 	var count int
 	var resultType string
@@ -975,6 +978,7 @@ func (h *workspaceHandler) handleGetFeatureWithLock(w http.ResponseWriter, r *ht
 
 				// Extract typeNames from Query elements
 				for _, query := range xmlReq.Queries {
+					srsName = query.SrsName
 					if query.TypeNames != "" {
 						rawNames := parseTypeNames(query.TypeNames)
 						for _, name := range rawNames {
@@ -1034,6 +1038,14 @@ func (h *workspaceHandler) handleGetFeatureWithLock(w http.ResponseWriter, r *ht
 	}
 
 	// Override with XML values if present
+	if srsName != "" {
+		req.SrsName = srsName
+		req.SRID, err = ParseSRSName(srsName)
+		if err != nil {
+			WriteExceptionFromError(w, unsupportedRead("srsName"))
+			return
+		}
+	}
 	if len(typeNames) > 0 {
 		req.TypeNames = typeNames
 	}
@@ -1090,13 +1102,12 @@ func (h *workspaceHandler) handleGetFeatureWithLock(w http.ResponseWriter, r *ht
 		return
 	}
 
-	outputSRID := req.SRID
-	if outputSRID == 0 {
-		outputSRID = layerInfo.SRID
-		if outputSRID == 0 {
-			outputSRID = 4326
-		}
+	req, err = resolveRead(req, layer, layerInfo.SRID)
+	if err != nil {
+		WriteExceptionFromError(w, err)
+		return
 	}
+	outputSRID := req.SRID
 
 	params, err := h.buildQueryParams(req, layerInfo, outputSRID, typeName)
 	if err != nil {

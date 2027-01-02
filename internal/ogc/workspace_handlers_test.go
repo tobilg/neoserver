@@ -107,7 +107,7 @@ func TestParseSortBy_Empty(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestParseSortBy_SingleAscending(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items?sortby=name", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestParseSortBy_SingleDescending(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items?sortby=-created", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestParseSortBy_ExplicitAscending(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items?sortby=+name", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestParseSortBy_Multiple(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items?sortby=name,-created,+updated", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestParseSortBy_WithWhitespace(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest("GET", "/items?sortby=name,+", nil)
 
-	sortBy, err := h.parseSortBy(req)
+	sortBy, err := h.parseSortBy(req.URL.Query().Get("sortby"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -59,9 +59,13 @@ func TestPublishImportCommitsCatalogAndJobTogether(t *testing.T) {
 	}
 	service, layers, err := catalog.PublishImport(ctx, PublishImportInput{ImportID: job.ID, WorkspaceID: ws.ID, ManagedPath: "/tmp/final.duckdb", EncryptionKey: "key",
 		Service: CreateServiceInput{Name: "managed", Type: ServiceTypeDuckDB, ConnectionInfo: json.RawMessage(`{"managed_import_id":"` + job.ID + `"}`), Enabled: true},
-		Layers:  []CreateLayerInput{{SourceLayer: "roads", PublicID: "roads", Enabled: true}}})
+		Layers:  []CreateLayerInput{{SourceLayer: "roads", PublicID: "roads", Enabled: true, CRSDefault: 25832, TargetCRS: "EPSG:7791"}}})
 	if err != nil || service == nil || len(layers) != 1 {
 		t.Fatalf("publish import: %+v %+v %v", service, layers, err)
+	}
+	stored, err := catalog.GetLayer(ctx, layers[0].ID)
+	if err != nil || stored.TargetCRS != "EPSG:7791" || stored.CRSDefault != 25832 {
+		t.Fatalf("import target: %+v %v", stored, err)
 	}
 	published, err := catalog.GetImportJob(ctx, job.ID)
 	if err != nil || published.Status != ImportPublished || published.ServiceID != service.ID {

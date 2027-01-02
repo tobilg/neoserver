@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -60,10 +61,10 @@ func (s *DuckDBStore) CreateLayer(ctx context.Context, input CreateLayerInput) (
 		tileCacheParametersJSON = marshalJSON(input.TileCacheParameters, "null")
 	}
 
-	_, err := s.execPublicationMutation(ctx, &publicationName{"layer", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
-		INSERT INTO layers (id, service_id, source_layer, public_id, title, description, enabled, crs_default, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-	`, id, input.ServiceID, input.SourceLayer, input.PublicID, input.Title, input.Description, input.Enabled, crsDefault, dimensionsJSON, input.IsSQLView, sqlViewConfigJSON, input.Public, allowedRolesJSON, input.DefaultStyle, stylesJSON, nativeExtentJSON, input.TileCacheQuotaBytes, tileCacheParametersJSON, now, now)
+	_, err := s.execCheckedPublicationMutation(ctx, input.ExpectedRevision, &publicationName{"layer", "", input.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", input.ServiceID, `
+		INSERT INTO layers (id, service_id, source_layer, public_id, title, description, enabled, crs_default, target_crs, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+	`, id, input.ServiceID, input.SourceLayer, input.PublicID, input.Title, input.Description, input.Enabled, crsDefault, input.TargetCRS, dimensionsJSON, input.IsSQLView, sqlViewConfigJSON, input.Public, allowedRolesJSON, input.DefaultStyle, stylesJSON, nativeExtentJSON, input.TileCacheQuotaBytes, tileCacheParametersJSON, now, now)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") {
 			return nil, ErrDuplicateKey
@@ -80,6 +81,7 @@ func (s *DuckDBStore) CreateLayer(ctx context.Context, input CreateLayerInput) (
 		Description:         input.Description,
 		Enabled:             input.Enabled,
 		CRSDefault:          crsDefault,
+		TargetCRS:           input.TargetCRS,
 		Dimensions:          input.Dimensions,
 		IsSQLView:           input.IsSQLView,
 		SQLViewConfig:       input.SQLViewConfig,
@@ -135,9 +137,9 @@ func (s *DuckDBStore) GetLayer(ctx context.Context, id string) (*Layer, error) {
 	var nativeExtentJSON any
 	var tileCacheParametersJSON any
 	err := s.read.QueryRowContext(ctx, `
-		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
+		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, COALESCE(target_crs,''), dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
 		FROM layers WHERE id = ?
-	`, id).Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt)
+	`, id).Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &layer.TargetCRS, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -177,9 +179,9 @@ func (s *DuckDBStore) GetLayerByPublicID(ctx context.Context, serviceID, publicI
 	var nativeExtentJSON any
 	var tileCacheParametersJSON any
 	err := s.read.QueryRowContext(ctx, `
-		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
+		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, COALESCE(target_crs,''), dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
 		FROM layers WHERE service_id = ? AND public_id = ?
-	`, serviceID, publicID).Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt)
+	`, serviceID, publicID).Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &layer.TargetCRS, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -212,7 +214,7 @@ func (s *DuckDBStore) GetLayerByPublicID(ctx context.Context, serviceID, publicI
 
 func (s *DuckDBStore) ListLayers(ctx context.Context, serviceID string) ([]*Layer, error) {
 	rows, err := s.read.QueryContext(ctx, `
-		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
+		SELECT id, service_id, source_layer, public_id, title, description, enabled, crs_default, COALESCE(target_crs,''), dimensions, is_sql_view, sql_view_config, public, allowed_roles, default_style, styles, native_extent, tile_cache_quota_bytes, tile_cache_parameters, tile_cache_generation, created_at, updated_at
 		FROM layers WHERE service_id = ? ORDER BY public_id
 	`, serviceID)
 	if err != nil {
@@ -229,7 +231,7 @@ func (s *DuckDBStore) ListLayers(ctx context.Context, serviceID string) ([]*Laye
 		var stylesJSON any
 		var nativeExtentJSON any
 		var tileCacheParametersJSON any
-		if err := rows.Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt); err != nil {
+		if err := rows.Scan(&layer.ID, &layer.ServiceID, &layer.SourceLayer, &layer.PublicID, &layer.Title, &layer.Description, &layer.Enabled, &layer.CRSDefault, &layer.TargetCRS, &dimensionsJSON, &layer.IsSQLView, &sqlViewConfigJSON, &layer.Public, &allowedRolesJSON, &layer.DefaultStyle, &stylesJSON, &nativeExtentJSON, &layer.TileCacheQuotaBytes, &tileCacheParametersJSON, &layer.TileCacheGeneration, &layer.CreatedAt, &layer.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan layer: %w", err)
 		}
 		// Parse dimensions JSON
@@ -281,6 +283,9 @@ func (s *DuckDBStore) UpdateLayer(ctx context.Context, id string, input UpdateLa
 	if input.Enabled != nil {
 		layer.Enabled = *input.Enabled
 	}
+	if input.TargetCRS != nil {
+		layer.TargetCRS = *input.TargetCRS
+	}
 	if input.CRSDefault != nil {
 		layer.CRSDefault = *input.CRSDefault
 	}
@@ -316,7 +321,10 @@ func (s *DuckDBStore) UpdateLayer(ctx context.Context, id string, input UpdateLa
 	if input.TileCacheParameters != nil {
 		layer.TileCacheParameters = input.TileCacheParameters
 	}
-	layer.TileCacheGeneration++
+	// Changing only a presentation default leaves explicit-grid tile bytes unchanged.
+	if input.TargetCRS == nil || !reflect.DeepEqual(input, UpdateLayerInput{ExpectedRevision: input.ExpectedRevision, TargetCRS: input.TargetCRS}) {
+		layer.TileCacheGeneration++
+	}
 	layer.UpdatedAt = time.Now().UTC()
 
 	// Serialize dimensions to JSON
@@ -340,9 +348,9 @@ func (s *DuckDBStore) UpdateLayer(ctx context.Context, id string, input UpdateLa
 		sqlViewConfigJSON = &s
 	}
 
-	result, err := s.execPublicationMutation(ctx, &publicationName{"layer", id, layer.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", layer.ServiceID, `
-		UPDATE layers SET public_id = ?, title = ?, description = ?, enabled = ?, crs_default = ?, dimensions = ?, sql_view_config = ?, public = ?, allowed_roles = ?, default_style = ?, styles = ?, native_extent = ?, tile_cache_quota_bytes = ?, tile_cache_parameters = ?, tile_cache_generation = ?, updated_at = ? WHERE id = ?
-	`, layer.PublicID, layer.Title, layer.Description, layer.Enabled, layer.CRSDefault, dimensionsJSON, sqlViewConfigJSON, layer.Public, marshalAllowedRoles(layer.AllowedRoles), layer.DefaultStyle, marshalJSON(layer.Styles, "[]"), nullableJSON(layer.NativeExtent), layer.TileCacheQuotaBytes, nullableJSON(layer.TileCacheParameters), layer.TileCacheGeneration, layer.UpdatedAt, id)
+	result, err := s.execCheckedPublicationMutation(ctx, input.ExpectedRevision, &publicationName{"layer", id, layer.PublicID}, "SELECT workspace_id FROM services WHERE id = ?", layer.ServiceID, `
+		UPDATE layers SET public_id = ?, title = ?, description = ?, enabled = ?, crs_default = ?, target_crs = NULLIF(COALESCE(?,target_crs),''), dimensions = ?, sql_view_config = ?, public = ?, allowed_roles = ?, default_style = ?, styles = ?, native_extent = ?, tile_cache_quota_bytes = ?, tile_cache_parameters = ?, tile_cache_generation = ?, updated_at = ? WHERE id = ?
+	`, layer.PublicID, layer.Title, layer.Description, layer.Enabled, layer.CRSDefault, input.TargetCRS, dimensionsJSON, sqlViewConfigJSON, layer.Public, marshalAllowedRoles(layer.AllowedRoles), layer.DefaultStyle, marshalJSON(layer.Styles, "[]"), nullableJSON(layer.NativeExtent), layer.TileCacheQuotaBytes, nullableJSON(layer.TileCacheParameters), layer.TileCacheGeneration, layer.UpdatedAt, id)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint") || strings.Contains(err.Error(), "Duplicate key") || strings.Contains(err.Error(), "unique constraint") {
 			return nil, ErrDuplicateKey

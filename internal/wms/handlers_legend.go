@@ -64,7 +64,7 @@ func (h *workspaceHandler) handleGetLegendGraphic(w http.ResponseWriter, r *http
 			WriteException(w, ExceptionStyleNotDefined, err.Error())
 			return
 		}
-		rasterStyle, err := h.resolveRasterLegendStyle(ws, style, req.Environment)
+		rasterStyle, err := h.resolveRasterLegendStyle(ws, legendScale(style, req.Scale), req.Environment)
 		if err != nil {
 			WriteException(w, ExceptionStyleNotDefined, err.Error())
 			return
@@ -100,6 +100,13 @@ func (h *workspaceHandler) handleGetLegendGraphic(w http.ResponseWriter, r *http
 		style, _ = sldDoc.GetStyle(req.Layer, req.Style)
 	}
 
+	if style == nil && (req.Style == "" || req.Style == "default" || ws.GetStyle(req.Style) != nil) {
+		style, err = h.resolveWMSStyle(ws, resource, nil, req.Style)
+		if err != nil {
+			WriteException(w, ExceptionStyleNotDefined, err.Error())
+			return
+		}
+	}
 	if style == nil && req.Style != "" && req.Style != "default" {
 		// Try to load style from file
 		stylePath, pathErr := safeStylePath(h.cfg.WMS.SLDPath, req.Style)
@@ -124,7 +131,7 @@ func (h *workspaceHandler) handleGetLegendGraphic(w http.ResponseWriter, r *http
 	}
 
 	// Generate legend image
-	dc := h.generateLegend(style, layerInfo, req.Width, req.Height)
+	dc := h.generateLegend(legendScale(style, req.Scale), layerInfo, req.Width, req.Height)
 
 	// Write response
 	w.Header().Set("Content-Type", FormatPNG)
@@ -261,4 +268,19 @@ func minFloat(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// Filter a copy so a scale-dependent request cannot modify cached styles.
+func legendScale(style *sld.Style, scale float64) *sld.Style {
+	if style == nil || scale == 0 {
+		return style
+	}
+	selected := *style
+	selected.Rules = nil
+	for _, rule := range style.Rules {
+		if scale >= rule.MinScale && (rule.MaxScale <= 0 || scale <= rule.MaxScale) {
+			selected.Rules = append(selected.Rules, rule)
+		}
+	}
+	return &selected
 }

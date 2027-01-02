@@ -31,11 +31,17 @@ func (h *workspaceHandler) handleGetFeatureInfo(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	check := req.GetMapRequest
+	check.Layers = append(append([]string(nil), req.Layers...), req.QueryLayers...)
+	if !h.authorizeMapResources(w, r, ws, &check) {
+		return
+	}
+
 	// Create transform to convert pixel to map coordinates
 	transform := renderer.NewTransform(req.BBox, req.Width, req.Height)
 
 	// Convert pixel coordinates to map coordinates
-	mapX, mapY := transform.ToMap(float64(req.I), float64(req.J))
+	mapX, mapY := transform.ToMap(float64(req.I)+0.5, float64(req.J)+0.5)
 
 	// Calculate click tolerance in map units (e.g., 5 pixels)
 	tolerance := transform.PixelSize() * 5
@@ -124,7 +130,7 @@ func rasterFeatureInfo(ctx context.Context, resource *workspace.PublishedResourc
 	if !ok {
 		return nil, false, fmt.Errorf("coverage portrayal unavailable")
 	}
-	info, err := resource.Service.CoverageSource.GetCoverageInfo(ctx, coverage.SourceCoverage)
+	info, err := coverage.Info(ctx, resource.Service.CoverageSource)
 	if err != nil {
 		return nil, false, err
 	}

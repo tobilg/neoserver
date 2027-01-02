@@ -72,19 +72,21 @@ type ImportFieldMapping struct {
 }
 
 type ImportLayerPlan struct {
-	SourceLayer    string               `json:"source_layer"`
-	PublicID       string               `json:"public_id"`
-	Title          string               `json:"title,omitempty"`
-	Description    string               `json:"description,omitempty"`
-	Enabled        bool                 `json:"enabled"`
-	Public         bool                 `json:"public"`
-	AllowedRoles   []string             `json:"allowed_roles,omitempty"`
-	Fields         []ImportFieldMapping `json:"fields,omitempty"`
-	GeometryColumn string               `json:"geometry_column,omitempty"`
-	TargetGeometry string               `json:"target_geometry_column,omitempty"`
-	IDColumn       string               `json:"id_column,omitempty"`
-	SourceSRID     int                  `json:"source_srid,omitempty"`
-	TargetSRID     int                  `json:"target_srid,omitempty"`
+	TargetCRS             string               `json:"target_crs,omitempty"`
+	SourceLayer           string               `json:"source_layer"`
+	PublicID              string               `json:"public_id"`
+	Title                 string               `json:"title,omitempty"`
+	Description           string               `json:"description,omitempty"`
+	Enabled               bool                 `json:"enabled"`
+	Public                bool                 `json:"public"`
+	AllowedRoles          []string             `json:"allowed_roles,omitempty"`
+	Fields                []ImportFieldMapping `json:"fields,omitempty"`
+	GeometryColumn        string               `json:"geometry_column,omitempty"`
+	TargetGeometry        string               `json:"target_geometry_column,omitempty"`
+	IDColumn              string               `json:"id_column,omitempty"`
+	SourceSRID            int                  `json:"source_srid,omitempty"`
+	ConfirmSourceOverride bool                 `json:"confirm_source_override,omitempty"`
+	TargetSRID            int                  `json:"target_srid,omitempty"`
 }
 
 type ImportPlan struct {
@@ -507,16 +509,16 @@ func (s *DuckDBStore) PublishImport(ctx context.Context, input PublishImportInpu
 		if item.NativeExtent != nil {
 			nativeExtent = marshalJSON(item.NativeExtent, "null")
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO layers(id,service_id,source_layer,public_id,title,description,enabled,crs_default,
+		_, err = tx.ExecContext(ctx, `INSERT INTO layers(id,service_id,source_layer,public_id,title,description,enabled,crs_default,target_crs,
 			dimensions,is_sql_view,sql_view_config,public,allowed_roles,default_style,styles,native_extent,tile_cache_quota_bytes,
-			tile_cache_generation,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?, '[]',false,NULL,?,?,?, '[]',?,0,1,?,?)`,
-			id, serviceID, item.SourceLayer, item.PublicID, item.Title, item.Description, item.Enabled, crs, item.Public,
+			tile_cache_generation,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''), '[]',false,NULL,?,?,?, '[]',?,0,1,?,?)`,
+			id, serviceID, item.SourceLayer, item.PublicID, item.Title, item.Description, item.Enabled, crs, item.TargetCRS, item.Public,
 			marshalAllowedRoles(item.AllowedRoles), item.DefaultStyle, nativeExtent, now, now)
 		if err != nil {
 			return nil, nil, err
 		}
 		layers = append(layers, &Layer{ID: id, ServiceID: serviceID, SourceLayer: item.SourceLayer, PublicID: item.PublicID, Title: item.Title,
-			Description: item.Description, Enabled: item.Enabled, CRSDefault: crs, Public: item.Public, AllowedRoles: item.AllowedRoles,
+			Description: item.Description, Enabled: item.Enabled, CRSDefault: crs, TargetCRS: item.TargetCRS, Public: item.Public, AllowedRoles: item.AllowedRoles,
 			DefaultStyle: item.DefaultStyle, NativeExtent: item.NativeExtent, TileCacheGeneration: 1, CreatedAt: now, UpdatedAt: now})
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO managed_assets(import_id,workspace_id,service_id,path,encryption_key,created_at)
