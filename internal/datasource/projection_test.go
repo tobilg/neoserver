@@ -23,10 +23,11 @@ func TestProjectionControls(t *testing.T) {
 	}
 	var fixture struct {
 		Cases []struct {
-			SRID      int
-			Operation string
-			CRS84, XY [][2]float64
-			Tolerance float64
+			SourceSRID int `json:"source_srid"`
+			SRID       int
+			Operation  string
+			Input, XY  [][2]float64
+			Tolerance  float64
 		}
 	}
 	if err := json.Unmarshal(data, &fixture); err != nil {
@@ -51,21 +52,17 @@ func TestProjectionControls(t *testing.T) {
 		if c.Operation != "offline" {
 			continue
 		}
-		actual, err := crs.ControlPoints(4326, c.SRID, c.CRS84, true)
+		actual, err := crs.ControlPoints(c.SourceSRID, c.SRID, c.Input, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i, pt := range actual {
 			if math.Hypot(pt[0]-c.XY[i][0], pt[1]-c.XY[i][1]) > c.Tolerance {
-				t.Errorf("%d control %d: %v", c.SRID, i, pt)
+				t.Errorf("EPSG:%d to EPSG:%d control %d: got %v, want %v within %g", c.SourceSRID, c.SRID, i, pt, c.XY[i], c.Tolerance)
 			}
 		}
-		p := projection.Probe{Source: 4326, Target: c.SRID}
+		p := projection.Probe{Source: c.SourceSRID, Target: c.SRID}
 		a, err := VerifyDuckDBProjection(ctx, db, p)
-		if err != nil && c.SRID == 2263 && strings.Contains(err.Error(), "differs from non-ballpark") { // Grid availability differs across installations.
-			t.Log(err)
-			continue
-		}
 		if err != nil {
 			t.Errorf("DuckDB %d: %v", c.SRID, err)
 			continue
@@ -76,6 +73,27 @@ func TestProjectionControls(t *testing.T) {
 		}
 		if _, err := VerifyRasterProjection(ctx, p); err != nil {
 			t.Errorf("GDAL %d: %v", c.SRID, err)
+		}
+	}
+}
+
+func TestProjectionWrappedControlArea(t *testing.T) {
+	wrapped := [4]float64{167, 14, -40, 86}
+	for _, tc := range []struct {
+		name       string
+		area, want [4]float64
+	}{
+		{"New York", [4]float64{-75, 40, -72, 42}, [4]float64{-75, 40, -72, 42}},
+		{"east", [4]float64{165, 12, 175, 20}, [4]float64{167, 14, 175, 20}},
+		{"both wrap", [4]float64{170, 15, -150, 88}, [4]float64{-180, 15, -150, 86}},
+		{"longitude gap", [4]float64{0, 40, 5, 45}, [4]float64{}},
+		{"latitude gap", [4]float64{-75, 0, -72, 10}, [4]float64{}},
+	} {
+		for _, pair := range [][2][4]float64{{wrapped, tc.area}, {tc.area, wrapped}} {
+			got, err := commonControlArea(pair[0], pair[1])
+			if got != tc.want || (err != nil) != (tc.want == [4]float64{}) {
+				t.Errorf("%s: got %v, %v; want %v", tc.name, got, err, tc.want)
+			}
 		}
 	}
 }

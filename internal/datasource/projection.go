@@ -115,15 +115,43 @@ func CheckProjection(ctx context.Context, p projection.Probe, execute ControlExe
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
+// Common control points need one continuous interval. EPSG areas of use are
+// geographic even for projected CRSs, and can straddle the antimeridian.
+// Prefer the widest shared interval when the intersection has two parts.
+func commonControlArea(a, b [4]float64) ([4]float64, error) {
+	var best [4]float64
+	left, err := crs.SplitBounds(a, 4326)
+	if err != nil {
+		return best, err
+	}
+	right, err := crs.SplitBounds(b, 4326)
+	if err != nil {
+		return best, err
+	}
+	south, north := max(a[1], b[1]), min(a[3], b[3])
+	for _, x := range left {
+		for _, y := range right {
+			west, east := max(x[0], y[0]), min(x[2], y[2])
+			if east-west > best[2]-best[0] {
+				best = [4]float64{west, south, east, north}
+			}
+		}
+	}
+	if best[0] >= best[2] || south >= north {
+		return [4]float64{}, errors.New("no common area of use for projection controls")
+	}
+	return best, nil
+}
+
 func projectionControls(bounds [4]float64, src, dst projection.Descriptor) ([][2]float64, error) {
 	unknown := bounds == [4]float64{} && src.SRID != dst.SRID
 	if unknown {
 		// Without layer bounds use interior points of the common area of use.
 		// Never infer that arbitrary source coordinates lie in this area.
-		a, b := src.Bounds, dst.Bounds
-		bounds = [4]float64{max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])}
-		if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-			return nil, errors.New("no common area of use for projection controls")
+		var err error
+		bounds, err = commonControlArea(src.Bounds, dst.Bounds)
+		if err != nil {
+			return nil, err
 		}
 		for i := range 2 {
 			inset := (bounds[i+2] - bounds[i]) / 4

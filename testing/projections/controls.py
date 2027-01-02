@@ -12,7 +12,7 @@ def write(name, data):
     (ROOT / f"{name}.json").write_text(json.dumps(data, indent=2) + "\n")
 
 
-def project(code, points, operation=None):
+def project(source, code, points, operation=None):
     if operation:
         # Fixed inverse OSGB36 to WGS 84 (6) from projinfo, or deliberately
         # omit datum transformation to catch a silent ballpark fallback.
@@ -25,7 +25,8 @@ def project(code, points, operation=None):
           +step +proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717
           +x_0=400000 +y_0=-100000 +ellps=airy""".split()
     else:
-        args = ["cs2cs", "-f", "%.9f", "OGC:CRS84", f"EPSG:{code}"]
+        # Both geographic sources use latitude first. Fixtures store XY.
+        args = ["cs2cs", "-r", "-f", "%.9f", f"EPSG:{source}", f"EPSG:{code}"]
     data = "".join(f"{x} {y}\n" for x, y in points)
     lines = subprocess.check_output(args, input=data, text=True).splitlines()
     result = [list(map(float, line.split()[:2])) for line in lines]
@@ -44,8 +45,11 @@ for code, points, op in [
     (4326, italy, None), (3857, [(9, 45), (-179, -80), (179, 80)], None),
     (4258, italy, None), (2263, [(-74, 40.7), (-74.2, 40.6), (-72, 41)], None),
 ]:
-    cases.append(dict(srid=code, operation=op or "offline", crs84=points,
-                      xy=project(code, points, op), swap_xy=code in (3035, 4326, 4258),
+    # Test the New York projection in its own datum. Optional NAD83 grids
+    # can change which WGS 84 transformation PROJ selects even offline.
+    source = 4269 if code == 2263 else 4326
+    cases.append(dict(source_srid=source, srid=code, operation=op or "offline", input=points,
+                      xy=project(source, code, points, op), swap_xy=code in (3035, 4326, 4258),
                       tolerance=1e-8 if code in (4326, 4258) else 0.01,
                       inverse_tolerance_degrees=2e-7))
 

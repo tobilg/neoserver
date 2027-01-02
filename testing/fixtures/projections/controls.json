@@ -2,9 +2,10 @@
   "provenance": "Offline PROJ 9.9.0 CLI, testing/projections/controls.py",
   "cases": [
     {
+      "source_srid": 4326,
       "srid": 7791,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           9,
           45
@@ -37,9 +38,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 25832,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           9,
           45
@@ -72,9 +74,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 2154,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           3,
           46.5
@@ -107,9 +110,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 3035,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           10,
           52
@@ -142,9 +146,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 27700,
       "operation": "helmert6",
-      "crs84": [
+      "input": [
         [
           -0.1,
           51.5
@@ -177,9 +182,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 27700,
       "operation": "ballpark",
-      "crs84": [
+      "input": [
         [
           -0.1,
           51.5
@@ -212,9 +218,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 4326,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           9,
           45
@@ -247,9 +254,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 3857,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           9,
           45
@@ -282,9 +290,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4326,
       "srid": 4258,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           9,
           45
@@ -317,9 +326,10 @@
       "inverse_tolerance_degrees": 2e-07
     },
     {
+      "source_srid": 4269,
       "srid": 2263,
       "operation": "offline",
-      "crs84": [
+      "input": [
         [
           -74,
           40.7
@@ -335,16 +345,16 @@
       ],
       "xy": [
         [
-          984249.96010202,
-          194305.502242072
+          984250.0,
+          194305.338941152
         ],
         [
-          928710.7721207,
-          157936.020830081
+          928710.700235091,
+          157935.983347106
         ],
         [
-          1536267.610822435,
-          309908.799094377
+          1536268.145102561,
+          309908.912527832
         ]
       ],
       "swap_xy": false,

@@ -41,6 +41,10 @@ index plan use postgis.sql from the generated data directory.
 Regenerate the checked-in JSON with `python3 testing/projections/controls.py`.
 Offline PROJ 9.9.0 command-line results are independent of neoserver code but
 share PROJ mathematics with some backends. Coordinate order is always XY.
+Each case uses `input` coordinates in `source_srid`. The EPSG:2263 control
+starts in NAD83 (EPSG:4269) so its US survey foot values are independent of
+optional datum grids. `TestProjectionDatumAgreement` checks the WGS 84 to
+EPSG:2263 path separately against the operations available on the host.
 Use swap_xy for authority serialization. Forward numerical tolerances are in
 target units, inverse tolerances in degrees. Neither implies datum accuracy.
 Compare EPSG:27700 controls by operation. Ballpark is a negative control.
